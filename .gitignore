@@ -1,0 +1,18 @@
+# Gradle & Java
+.gradle/
+/build/
+*.class
+*.log
+
+# Native temporary objects & test binaries (keep prebuilt platform libs)
+native/build/obj-*/
+native/build/test_*
+native/build/*.class
+native/build/libmdtx_native.so
+
+# Runtime & IDE
+config/
+.idea/
+*.iml
+.vscode/
+.DS_Store

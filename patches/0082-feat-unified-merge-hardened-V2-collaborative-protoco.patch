@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MindustryX Dev <dev@mindustryx.local>
+Date: Sat, 5 Dec 2026 13:09:30 +0000
+Subject: [PATCH] feat(unified): merge hardened V2 collaborative protocol with
+ M1 bandwidth + C++20 native
+
+---
+ core/src/mindustry/core/NetClient.java    |  9 ++++++
+ core/src/mindustry/core/NetServer.java    | 34 +++++++++++++++++++++--
+ core/src/mindustry/net/NetConnection.java |  2 ++
+ 3 files changed, 42 insertions(+), 3 deletions(-)
+
+diff --git a/core/src/mindustry/core/NetClient.java b/core/src/mindustry/core/NetClient.java
+index 66d94e9e5495bc48909344f93981cb50a14c5ecd..fcde25b583e2f3c0f6364c544976aeb94a4dad00 100644
+--- a/core/src/mindustry/core/NetClient.java
++++ b/core/src/mindustry/core/NetClient.java
+@@ -26,6 +26,7 @@ import mindustry.io.TypeIO.*;
+ import mindustry.logic.*;
+ import mindustry.net.Administration.*;
+ import mindustry.net.*;
++import mindustryX.features.net.v2.*;
+ import mindustry.net.Packets.*;
+ import mindustry.world.*;
+ import mindustry.world.modules.*;
+@@ -76,6 +77,7 @@ public class NetClient implements ApplicationListener{
+     private static final ClientBuildPlans plansOut = new ClientBuildPlans();
+ 
+     public NetClient(){
++        V2Protocol.initClient(this);
+ 
+         net.handleClient(Connect.class, packet -> {
+             //MDTX ARC: fix name when quietReset
+@@ -701,6 +703,11 @@ public class NetClient implements ApplicationListener{
+     }
+ 
+     /** Resets the world data timeout counter. */
++    /** Refreshes snapshot keepalive timestamp for V2 binary snapshot frames. */
++    public void touchSnapshotTimestamp(){
++        lastSnapshotTimestamp = Time.millis();
++    }
++
+     public void resetTimeout(){
+         timeoutTime = 0f;
+     }
+@@ -719,6 +726,7 @@ public class NetClient implements ApplicationListener{
+         ui.join.hide();
+         net.setClientLoaded(true);
+         Core.app.post(Call::connectConfirm);
++        Core.app.post(V2Protocol::sendHelloFromClient);
+         Time.runTask(40f, platform::updateRPC);
+         Core.app.post(ui.loadfrag::hide);
+         lastSnapshotTimestamp = Time.millis();
+@@ -733,6 +741,7 @@ public class NetClient implements ApplicationListener{
+         quiet = false;
+         lastSent = 0;
+         lastSnapshotTimestamp = 0;
++        V2Protocol.onClientReset();
+ 
+         Groups.clear();
+         ui.chatfrag.clearMessages();
+diff --git a/core/src/mindustry/core/NetServer.java b/core/src/mindustry/core/NetServer.java
+index 83bba209f74edde94f87ed2d28754c5fcd2c8b81..71c39b78a0726a0c166a41023a960bf1ba3405fd 100644
+--- a/core/src/mindustry/core/NetServer.java
++++ b/core/src/mindustry/core/NetServer.java
+@@ -28,6 +28,7 @@ import mindustry.net.Packets.*;
+ import mindustry.world.*;
+ import mindustry.world.meta.*;
+ import mindustryX.features.net.*;
++import mindustryX.features.net.v2.*;
+ 
+ import java.io.*;
+ import java.net.*;
+@@ -143,6 +144,7 @@ public class NetServer implements ApplicationListener{
+     public final StateSnapshotOptimizer stateSnapshotOptimizer = new StateSnapshotOptimizer();
+ 
+     public NetServer(){
++        V2Protocol.initServer(this);
+         BandwidthConfig.init();
+         Events.on(WorldLoadEvent.class, e -> resetBandwidthOptimizers());
+         Events.on(ResetEvent.class, e -> resetBandwidthOptimizers());
+@@ -164,6 +166,7 @@ public class NetServer implements ApplicationListener{
+         });
+ 
+         net.handleServer(Disconnect.class, (con, packet) -> {
++            V2Protocol.clearConnection(con);
+             if(con.player != null){
+                 onDisconnect(con.player, packet.reason);
+             }
+@@ -662,6 +665,7 @@ public class NetServer implements ApplicationListener{
+         }
+ 
+         player.remove();
++        V2Protocol.clearConnection(player.con);
+         player.con.hasDisconnected = true;
+     }
+ 
+@@ -1028,6 +1032,7 @@ public class NetServer implements ApplicationListener{
+ 
+     @Remote(targets = Loc.client, priority = PacketPriority.high)
+     public static void connectConfirm(Player player){
++        if(player != null && player.con != null) V2Protocol.resetConnection(player.con);
+         if(player.con.kicked) return;
+ 
+         player.add();
+@@ -1186,6 +1191,19 @@ public class NetServer implements ApplicationListener{
+ 
+     /** Does not check isSyncHidden. Call this if no entities are hidden. */
+     public void writeEntitySnapshotsAll() throws IOException{
++        boolean anyV2 = false;
++        tempConnections.clear();
++        for(Player p : Groups.player){
++            if(p != null && !p.isLocal() && p.con != null && p.con.hasConnected && p.con.isConnected()){
++                if(V2Protocol.isV2Active(p.con)){
++                    anyV2 = true;
++                }else{
++                    tempConnections.add(p.con);
++                }
++            }
++        }
++        if(anyV2 && tempConnections.isEmpty()) return;
++
+         syncStream.reset();
+ 
+         int sent = 0;
+@@ -1197,7 +1215,11 @@ public class NetServer implements ApplicationListener{
+ 
+             if(syncStream.size() > maxSnapshotSize){
+                 dataStream.close();
+-                Call.entitySnapshot((short)sent, syncStream.toByteArray());
++                if(anyV2){
++                    sendEntitySnapshots(tempConnections, (short)sent, syncStream.toByteArray());
++                }else{
++                    Call.entitySnapshot((short)sent, syncStream.toByteArray());
++                }
+                 sent = 0;
+                 syncStream.reset();
+             }
+@@ -1206,7 +1228,11 @@ public class NetServer implements ApplicationListener{
+         if(sent > 0){
+             dataStream.close();
+ 
+-            Call.entitySnapshot((short)sent, syncStream.toByteArray());
++            if(anyV2){
++                sendEntitySnapshots(tempConnections, (short)sent, syncStream.toByteArray());
++            }else{
++                Call.entitySnapshot((short)sent, syncStream.toByteArray());
++            }
+         }
+     }
+ 
+@@ -1351,6 +1377,8 @@ public class NetServer implements ApplicationListener{
+                 }
+             });
+ 
++            V2Protocol.syncV2Connections();
++
+             if(Time.timeSinceMillis(snapshotSyncTime) >= interval){
+                 snapshotSyncTime = Time.millis();
+ 
+@@ -1364,7 +1392,7 @@ public class NetServer implements ApplicationListener{
+                     //Serialize by teams
+                     for(Team team : Team.all){ //Not Teams.active, because players can be on inactive teams
+                         var tdata = team.data();
+-                        playersToSend.selectFrom(tdata.players, p -> !p.isLocal() && p.con.hasConnected);
++                        playersToSend.selectFrom(tdata.players, p -> !p.isLocal() && p.con.hasConnected && !V2Protocol.isV2Active(p.con));
+                         if(!playersToSend.isEmpty()){
+                             writeEntitySnapshotsTeam(team, playersToSend);
+                         }
+diff --git a/core/src/mindustry/net/NetConnection.java b/core/src/mindustry/net/NetConnection.java
+index 1f8dffb6c84087df1add7a1f6efb316c1cf7f00b..6911a4772e447dea1784066735e9ea1e80cc3f84 100644
+--- a/core/src/mindustry/net/NetConnection.java
++++ b/core/src/mindustry/net/NetConnection.java
+@@ -35,6 +35,8 @@ public abstract class NetConnection{
+     //TODO: refactor to state enum
+     public boolean hasConnected, hasBegunConnecting, determiningAssets, receivingAssets, hasDisconnected;
+     public float viewWidth, viewHeight, viewX, viewY;
++    /** Per-connection V2 collaborative protocol state (null for vanilla clients). */
++    public transient @Nullable Object v2State;
+     /** Per-connection bandwidth optimizer sync state. */
+     public transient @Nullable Object bwSyncState;
+ 

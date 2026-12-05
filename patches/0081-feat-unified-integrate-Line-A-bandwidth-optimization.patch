@@ -1,0 +1,1311 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MindustryX Dev <dev@mindustryx.local>
+Date: Sat, 5 Dec 2026 12:04:16 +0000
+Subject: [PATCH] feat(unified): integrate Line A bandwidth optimizations and
+ Line B C++20 JNI native acceleration
+
+---
+ core/src/mindustry/ai/Pathfinder.java         | 190 +++++++++++++++++-
+ core/src/mindustry/async/PhysicsProcess.java  |  89 +++++++-
+ core/src/mindustry/core/NetServer.java        | 156 +++++++++-----
+ core/src/mindustry/net/ArcNetProvider.java    | 140 +++++++++++--
+ core/src/mindustry/net/NetConnection.java     |   2 +
+ .../native/linux-x86_64/libmdtx_native.so     | Bin 0 -> 40040 bytes
+ 6 files changed, 496 insertions(+), 81 deletions(-)
+ create mode 100755 server/src/main/resources/META-INF/native/linux-x86_64/libmdtx_native.so
+
+diff --git a/core/src/mindustry/ai/Pathfinder.java b/core/src/mindustry/ai/Pathfinder.java
+index 37b4a9e8115af7ea388311c85dafd61533c1c4c5..e92f5a9b54ff0e7ccb8f83b3ff23724c5869bd44 100644
+--- a/core/src/mindustry/ai/Pathfinder.java
++++ b/core/src/mindustry/ai/Pathfinder.java
+@@ -17,6 +17,9 @@ import mindustry.world.blocks.environment.*;
+ import mindustry.world.blocks.storage.*;
+ import mindustry.world.meta.*;
+ 
++import mindustryX.nativeaccel.*;
++
++import java.nio.*;
+ import java.util.*;
+ 
+ import static mindustry.Vars.*;
+@@ -91,8 +94,17 @@ public class Pathfinder implements Runnable{
+     (PathTile.nearSolid(tile) ? 2 : 0)
+     );
+ 
++    /** Snapshot of the 6 built-in PathCost instances to detect Mod in-place replacement of costTypes. */
++    private static final PathCost[] builtinCostTypes = {
++        costTypes.get(0), costTypes.get(1), costTypes.get(2),
++        costTypes.get(3), costTypes.get(4), costTypes.get(5)
++    };
++
+     /** tile data, see PathTileStruct - kept as a separate array for threading reasons */
+     int[] tiles = {};
++    /** off-heap mirror of tiles[] for zero-copy native pathfinder reads */
++    private volatile @Nullable ByteBuffer tilesDirectBuf;
++    private volatile @Nullable IntBuffer tilesDirectIntBuf;
+ 
+     /** maps team, cost, type to flow field*/
+     Flowfield[][][] cache;
+@@ -115,18 +127,26 @@ public class Pathfinder implements Runnable{
+ 
+         Events.on(WorldLoadEvent.class, event -> {
+             stop();
++            disposeAllFlowfields();
+ 
+             //reset and update internal tile array
+             tiles = new int[world.width() * world.height()];
+             wwidth = world.width();
+             wheight = world.height();
++            if(NativeAccel.isPathfinderEnabled() && tiles.length > 0){
++                tilesDirectBuf = ByteBuffer.allocateDirect(tiles.length * 4).order(ByteOrder.nativeOrder());
++                tilesDirectIntBuf = tilesDirectBuf.asIntBuffer();
++            }else{
++                tilesDirectBuf = null;
++                tilesDirectIntBuf = null;
++            }
+             threadList = new Seq<>();
+             mainList = new Seq<>();
+             clearCache();
+ 
+             for(int i = 0; i < tiles.length; i++){
+                 Tile tile = world.tiles.geti(i);
+-                tiles[i] = packTile(tile);
++                setTile(i, packTile(tile));
+             }
+ 
+             //don't bother setting up paths unless necessary
+@@ -145,7 +165,12 @@ public class Pathfinder implements Runnable{
+             start();
+         });
+ 
+-        Events.on(ResetEvent.class, event -> stop());
++        Events.on(ResetEvent.class, event -> {
++            stop();
++            disposeAllFlowfields();
++            tilesDirectBuf = null;
++            tilesDirectIntBuf = null;
++        });
+ 
+         Events.on(TileChangeEvent.class, event -> {
+             if(state.isEditor()) return;
+@@ -176,7 +201,7 @@ public class Pathfinder implements Runnable{
+                             int arr = other.array();
+                             //the other tile is no longer near solid, remove the solid bit
+                             if(!otherNearSolid && tiles.length > arr){
+-                                tiles[arr] &= ~(PathTile.bitMaskNearSolid);
++                                setTile(arr, tiles[arr] & ~(PathTile.bitMaskNearSolid));
+                             }
+                         }
+                     }
+@@ -217,6 +242,27 @@ public class Pathfinder implements Runnable{
+         cache = new Flowfield[256][maxCosts][maxFields];
+     }
+ 
++    private void setTile(int pos, int val){
++        tiles[pos] = val;
++        IntBuffer ib = tilesDirectIntBuf;
++        if(ib != null && pos >= 0 && pos < ib.capacity()){
++            ib.put(pos, val);
++        }
++    }
++
++    private void disposeAllFlowfields(){
++        if(threadList != null){
++            for(Flowfield f : threadList){
++                if(f != null) f.disposeNative();
++            }
++        }
++        if(mainList != null){
++            for(Flowfield f : mainList){
++                if(f != null) f.disposeNative();
++            }
++        }
++    }
++
+     /** Packs a tile into its internal representation. */
+     public int packTile(Tile tile){
+         boolean nearLiquid = false, nearSolid = false, nearLegSolid = false, nearGround = false, solid = tile.solid(), allDeep = tile.isDeep(), nearDeep = allDeep;
+@@ -240,7 +286,8 @@ public class Pathfinder implements Runnable{
+ 
+                 //other tile is now near solid
+                 if(solid && !tile.block().teamPassable && other.array() < tiles.length){
+-                    tiles[other.array()] |= PathTile.bitMaskNearSolid;
++                    int oa = other.array();
++                    setTile(oa, tiles[oa] | PathTile.bitMaskNearSolid);
+                 }
+             }
+         }
+@@ -294,8 +341,16 @@ public class Pathfinder implements Runnable{
+     /** Stops the pathfinding thread. */
+     private void stop(){
+         if(thread != null){
+-            thread.interrupt();
++            Thread t = thread;
+             thread = null;
++            t.interrupt();
++            if(t != Thread.currentThread()){
++                try{
++                    t.join(200);
++                }catch(InterruptedException ignored){
++                    Thread.currentThread().interrupt();
++                }
++            }
+         }
+         queue.clear();
+         needsRefresh = false;
+@@ -309,7 +364,7 @@ public class Pathfinder implements Runnable{
+         tile.getLinkedTiles(t -> {
+             int pos = t.array();
+             if(pos < tiles.length){
+-                tiles[pos] = packTile(t);
++                setTile(pos, packTile(t));
+             }
+         });
+ 
+@@ -331,14 +386,16 @@ public class Pathfinder implements Runnable{
+ 
+                     //each update time (not total!) no longer than maxUpdate
+                     for(Flowfield data : threadList){
++                        if(Thread.currentThread().isInterrupted()) return;
+ 
+                         //if it's dirty and there is nothing to update, begin updating once more
+-                        if(data.dirty && data.frontier.size == 0){
++                        if(data.dirty && data.isFrontierEmpty()){
+                             updateTargets(data);
+                             data.dirty = false;
+                         }
+ 
+                         updateFrontier(data, maxUpdate);
++                        if(Thread.currentThread().isInterrupted()) return;
+                     }
+                 }
+ 
+@@ -358,7 +415,9 @@ public class Pathfinder implements Runnable{
+         if(cache[team.id][costType][fieldType] == null){
+             Flowfield field = fieldTypes.get(fieldType).get();
+             field.team = team;
+-            field.cost = costTypes.get(costType);
++            PathCost c = costTypes.get(costType);
++            field.cost = c;
++            field.nativeCostTypeId = (costType >= 0 && costType < builtinCostTypes.length && c == builtinCostTypes[costType]) ? costType : -1;
+             field.targets.clear();
+             field.getPositions(field.targets);
+ 
+@@ -389,7 +448,7 @@ public class Pathfinder implements Runnable{
+         }
+ 
+         //if refresh rate is positive, queue a refresh
+-        if(path.refreshRate > 0 && path.refreshRate != neverRefresh && Time.timeSinceMillis(path.lastUpdateTime) > path.refreshRate && path.frontier.size == 0){
++        if(path.refreshRate > 0 && path.refreshRate != neverRefresh && Time.timeSinceMillis(path.lastUpdateTime) > path.refreshRate && path.isFrontierEmpty()){
+             path.lastUpdateTime = Time.millis();
+ 
+             tmpArray.clear();
+@@ -444,9 +503,27 @@ public class Pathfinder implements Runnable{
+         path.search++;
+ 
+         //search overflow; reset everything.
++        boolean resetSearches = false;
+         if(path.search >= Short.MAX_VALUE){
+             Arrays.fill(path.searches, (short)0);
+             path.search = 1;
++            resetSearches = true;
++        }
++
++        NativePathfinder.FlowfieldContext nctx = path.nativeCtx;
++        if(nctx != null && NativeAccel.isPathfinderEnabled() && tilesDirectBuf != null){
++            int pushed;
++            synchronized(path.targets){
++                pushed = nctx.pushTargets(path.targets.items, path.targets.size, (short)path.search, false, resetSearches);
++            }
++            if(pushed >= 0){
++                if(pushed > 0) path.nativeFrontierActive = true;
++                NativeAccel.recordPathfinderSuccess();
++                return;
++            }else{
++                NativeAccel.recordPathfinderFailure(pushed);
++                path.disposeNative();
++            }
+         }
+ 
+         synchronized(path.targets){
+@@ -486,6 +563,22 @@ public class Pathfinder implements Runnable{
+         //fill with impassables by default
+         Arrays.fill(path.weights, impassable);
+ 
++        NativePathfinder.FlowfieldContext nctx = path.nativeCtx;
++        if(nctx != null && NativeAccel.isPathfinderEnabled() && tilesDirectBuf != null){
++            int pushed;
++            synchronized(path.targets){
++                pushed = nctx.pushTargets(path.targets.items, path.targets.size, (short)0, true, true);
++            }
++            if(pushed >= 0){
++                path.nativeFrontierActive = pushed > 0;
++                NativeAccel.recordPathfinderSuccess();
++                return;
++            }else{
++                NativeAccel.recordPathfinderFailure(pushed);
++                path.disposeNative();
++            }
++        }
++
+         //add targets
+         for(int i = 0; i < path.targets.size; i++){
+             int pos = path.targets.get(i);
+@@ -496,6 +589,37 @@ public class Pathfinder implements Runnable{
+ 
+     /** Update the frontier for a path. Pathfinding thread only. */
+     private void updateFrontier(Flowfield path, long nsToRun){
++        NativePathfinder.FlowfieldContext nctx = path.nativeCtx;
++        ByteBuffer tbuf = tilesDirectBuf;
++        if(nctx != null){
++            if(tbuf != null && NativeAccel.isPathfinderEnabled()){
++                int status = nctx.stepFrontier(tbuf, path.team.id, path.nativeCostTypeId, (short)path.search, nsToRun);
++                if(status == NativePathfinder.STATUS_COMPLETE){
++                    path.nativeFrontierActive = false;
++                    nctx.copyWeightsTo(path.completeWeights);
++                    path.hasComplete = true;
++                    NativeAccel.recordPathfinderSuccess();
++                    return;
++                }else if(status == NativePathfinder.STATUS_PARTIAL){
++                    path.nativeFrontierActive = true;
++                    if(!path.hasComplete && path.weights != null){
++                        nctx.copyWeightsTo(path.weights);
++                    }
++                    NativeAccel.recordPathfinderSuccess();
++                    return;
++                }else if(status == NativePathfinder.STATUS_IDLE || status == NativePathfinder.STATUS_OVERFLOW){
++                    path.nativeFrontierActive = false;
++                    return;
++                }else{
++                    NativeAccel.recordPathfinderFailure(status);
++                    path.disposeNative();
++                }
++            }else{
++                // Native pathfinder was disabled/circuit-broken mid-flight; dispose & mark dirty so pure Java recomputes
++                path.disposeNative();
++            }
++        }
++
+         boolean hadAny = path.frontier.size > 0;
+         long start = Time.nanos();
+ 
+@@ -640,6 +764,12 @@ public class Pathfinder implements Runnable{
+         long lastUpdateTime;
+         /** whether this flow field is ready to be used */
+         boolean initialized;
++        /** built-in cost type id (0..5) when eligible for native acceleration, -1 otherwise */
++        int nativeCostTypeId = -1;
++        /** per-flowfield native context (null when pure Java fallback is used) */
++        volatile @Nullable NativePathfinder.FlowfieldContext nativeCtx;
++        /** whether native frontier queue currently has pending nodes */
++        volatile boolean nativeFrontierActive = false;
+ 
+         public Flowfield(){
+             this(1);
+@@ -652,15 +782,57 @@ public class Pathfinder implements Runnable{
+         }
+ 
+         void setup(){
++            disposeNative();
+             int length = width * height;
+ 
+             this.weights = new int[length];
+             this.searches = new short[length];
+             this.completeWeights = new int[length];
+             this.frontier.ensureCapacity((length) / 4);
++            if(canUseNative()){
++                try{
++                    this.nativeCtx = new NativePathfinder.FlowfieldContext(width, height);
++                }catch(Throwable ignored){
++                    this.nativeCtx = null;
++                }
++            }
+             this.initialized = true;
+         }
+ 
++        boolean canUseNative(){
++            if(!NativeAccel.isPathfinderEnabled()) return false;
++            if(resolution != 1 || nativeCostTypeId < 0 || nativeCostTypeId >= builtinCostTypes.length || width <= 0 || height <= 0) return false;
++            if(cost != builtinCostTypes[nativeCostTypeId]) return false;
++            try{
++                return getClass().getMethod("getCost", int[].class, int.class).getDeclaringClass() == Flowfield.class;
++            }catch(NoSuchMethodException e){
++                return false;
++            }
++        }
++
++        boolean isFrontierEmpty(){
++            return nativeCtx != null ? !nativeFrontierActive : (frontier.size == 0);
++        }
++
++        void disposeNative(){
++            NativePathfinder.FlowfieldContext ctx = this.nativeCtx;
++            boolean hadActive = this.nativeFrontierActive;
++            this.nativeCtx = null;
++            this.nativeFrontierActive = false;
++            if(ctx != null){
++                ctx.close();
++                if(hadActive || !hasComplete){
++                    this.dirty = true;
++                }
++                if(hasComplete && completeWeights != null && weights != null && weights.length == completeWeights.length){
++                    System.arraycopy(completeWeights, 0, weights, 0, weights.length);
++                }
++                if(searches != null){
++                    Arrays.fill(searches, (short)0);
++                }
++            }
++        }
++
+         public int getCost(int[] tiles, int pos){
+             return cost.getCost(team.id, tiles[pos]);
+         }
+diff --git a/core/src/mindustry/async/PhysicsProcess.java b/core/src/mindustry/async/PhysicsProcess.java
+index a3d349f6c9226b6781a6b099ef7988c877e05806..3c6f97f1ba5e86daa6a8fa32f7c57a187bfc2a9f 100644
+--- a/core/src/mindustry/async/PhysicsProcess.java
++++ b/core/src/mindustry/async/PhysicsProcess.java
+@@ -10,6 +10,7 @@ import mindustry.*;
+ import mindustry.async.PhysicsProcess.PhysicsWorld.*;
+ import mindustry.core.*;
+ import mindustry.gen.*;
++import mindustryX.nativeaccel.*;
+ 
+ import java.util.concurrent.*;
+ 
+@@ -111,6 +112,7 @@ public class PhysicsProcess implements AsyncProcess{
+                 ref.startX = ref.body.x = ref.entity.x;
+                 ref.startY = ref.body.y = ref.entity.y;
+                 ref.body.local = local || ref.entity.isLocal();
++                if(ref.lastLayer >= 0) physics[ref.lastLayer].syncBodyToNative(ref.body);
+             }
+         }
+ 
+@@ -130,7 +132,28 @@ public class PhysicsProcess implements AsyncProcess{
+     @Override
+     public void reset(){
+         if(physics != null){
++            boolean interrupted = false;
++            try{
++                for(int i = 0; i < futures.size; i++){
++                    while(true){
++                        try{
++                            futures.items[i].get();
++                            break;
++                        }catch(InterruptedException e){
++                            interrupted = true;
++                        }catch(Throwable ignored){
++                            break;
++                        }
++                    }
++                }
++            }finally{
++                if(interrupted) Thread.currentThread().interrupt();
++            }
++            for(int i = 0; i < physics.length; i++){
++                if(physics[i] != null) physics[i].dispose();
++            }
+             refs.clear();
++            pendingAdds.clear();
+             futures.clear();
+             physics = null;
+         }
+@@ -168,22 +191,68 @@ public class PhysicsProcess implements AsyncProcess{
+         //how much to soften movement by
+         private static final float scl = 1.25f;
+ 
++        private final Rect worldBounds;
+         private final QuadTree<PhysicsBody> tree;
+         private final Seq<PhysicsBody> bodies = new Seq<>(false, 16, PhysicsBody.class);
+         private final Seq<PhysicsBody> seq = new Seq<>(PhysicsBody.class);
+         private final Vec2 vec = new Vec2();
+         private final Rand rand = new Rand();
++        private @Nullable NativePhysics.LayerContext nativeCtx;
+ 
+         public PhysicsWorld(Rect bounds){
++            this.worldBounds = new Rect(bounds);
+             tree = new QuadTree<>(new Rect(bounds));
++            if(NativeAccel.isPhysicsEnabled()){
++                try{
++                    nativeCtx = new NativePhysics.LayerContext(rand.nextLong(), rand.nextLong(), 64);
++                }catch(Throwable ignored){
++                    nativeCtx = null;
++                }
++            }
++        }
++
++        public void dispose(){
++            if(nativeCtx != null){
++                nativeCtx.close();
++                nativeCtx = null;
++            }
+         }
+ 
+         public void add(PhysicsBody body){
++            int idx = bodies.size;
+             bodies.add(body);
++            body.soaIndex = idx;
++            if(nativeCtx != null){
++                nativeCtx.ensureCapacity(bodies.size);
++                nativeCtx.setBody(idx, body.x, body.y, body.radius, body.mass, body.local);
++            }
+         }
+ 
+         public void remove(PhysicsBody body){
+-            bodies.remove(body);
++            int idx = body.soaIndex;
++            if(idx < 0 || idx >= bodies.size || bodies.items[idx] != body){
++                idx = bodies.indexOf(body, true);
++            }
++            if(idx >= 0){
++                int lastIdx = bodies.size - 1;
++                if(idx != lastIdx){
++                    PhysicsBody moved = bodies.items[lastIdx];
++                    bodies.items[idx] = moved;
++                    moved.soaIndex = idx;
++                    if(nativeCtx != null){
++                        nativeCtx.copyBody(idx, lastIdx);
++                    }
++                }
++                bodies.items[lastIdx] = null;
++                bodies.size = lastIdx;
++            }
++            body.soaIndex = -1;
++        }
++
++        void syncBodyToNative(PhysicsBody body){
++            if(nativeCtx != null && body.soaIndex >= 0 && body.soaIndex < bodies.size){
++                nativeCtx.setPosAndLocal(body.soaIndex, body.x, body.y, body.local);
++            }
+         }
+ 
+         public void update(){
+@@ -194,6 +263,23 @@ public class PhysicsProcess implements AsyncProcess{
+ 
+             int iterations = Vars.net.client() || OS.isMobile ? mobileIterations : desktopIterations;
+ 
++            NativePhysics.LayerContext ctx = this.nativeCtx;
++            if(ctx != null && NativeAccel.isPhysicsEnabled()){
++                int res = ctx.step(bodySize, worldBounds.x, worldBounds.y, worldBounds.width, worldBounds.height, iterations, scl);
++                if(res >= 0){
++                    NativeAccel.recordPhysicsSuccess();
++                    for(int i = 0; i < bodySize; i++){
++                        PhysicsBody b = bodyItems[i];
++                        b.x = ctx.getX(i);
++                        b.y = ctx.getY(i);
++                    }
++                    maxPhysicsTime = Math.max(maxPhysicsTime, Time.timeSinceNanos(begin));
++                    return;
++                }else{
++                    NativeAccel.recordPhysicsFailure(res);
++                }
++            }
++
+             for(int iter = 0; iter < iterations; iter++){
+                 tree.fill(bodies);
+ 
+@@ -256,6 +342,7 @@ public class PhysicsProcess implements AsyncProcess{
+         public static class PhysicsBody implements QuadTreeObject{
+             public float x, y, radius, mass;
+             public boolean collided = false, local = true;
++            int soaIndex = -1;
+ 
+             @Override
+             public void hitbox(Rect out){
+diff --git a/core/src/mindustry/core/NetServer.java b/core/src/mindustry/core/NetServer.java
+index cbc089ebbfe311a5a7a26cb2fb2f88046de998ea..83bba209f74edde94f87ed2d28754c5fcd2c8b81 100644
+--- a/core/src/mindustry/core/NetServer.java
++++ b/core/src/mindustry/core/NetServer.java
+@@ -27,10 +27,12 @@ import mindustry.net.Administration.*;
+ import mindustry.net.Packets.*;
+ import mindustry.world.*;
+ import mindustry.world.meta.*;
++import mindustryX.features.net.*;
+ 
+ import java.io.*;
+ import java.net.*;
+ import java.nio.*;
++import java.util.zip.*;
+ 
+ import static arc.util.Log.*;
+ import static mindustry.Vars.*;
+@@ -134,8 +136,20 @@ public class NetServer implements ApplicationListener{
+     private Seq<NetConnection> tempConnections = new Seq<>(false);
+     /** Used for entity snapshot timing. */
+     public long snapshotSyncTime;
++    /** Bandwidth optimization modules (Line A). */
++    public final EntitySyncOptimizer entitySyncOptimizer = new EntitySyncOptimizer();
++    public final BlockSyncOptimizer blockSyncOptimizer = new BlockSyncOptimizer();
++    public final PlanPreviewOptimizer planPreviewOptimizer = new PlanPreviewOptimizer();
++    public final StateSnapshotOptimizer stateSnapshotOptimizer = new StateSnapshotOptimizer();
+ 
+     public NetServer(){
++        BandwidthConfig.init();
++        Events.on(WorldLoadEvent.class, e -> resetBandwidthOptimizers());
++        Events.on(ResetEvent.class, e -> resetBandwidthOptimizers());
++        Events.on(PlayerLeave.class, e -> {
++            entitySyncOptimizer.onPlayerLeave(e.player);
++            planPreviewOptimizer.onPlayerLeave(e.player);
++        });
+ 
+         net.handleServer(Connect.class, (con, connect) -> {
+             Events.fire(new ConnectionEvent(con));
+@@ -544,9 +558,26 @@ public class NetServer implements ApplicationListener{
+         });
+     }
+ 
++    public void resetBandwidthOptimizers(){
++        entitySyncOptimizer.reset();
++        blockSyncOptimizer.reset();
++        planPreviewOptimizer.reset();
++        stateSnapshotOptimizer.reset();
++    }
++
+     public void sendWorldData(Player player){
+         var stream = new ByteArrayOutputStream();
+-        NetworkIO.writeWorld(player, new FastDeflaterOutputStream(stream));
++        int deflateLevel = BandwidthConfig.getWorldStreamDeflateLevel();
++        if(deflateLevel == Deflater.DEFAULT_COMPRESSION || deflateLevel == 6){
++            NetworkIO.writeWorld(player, new FastDeflaterOutputStream(stream));
++        }else{
++            Deflater deflater = new Deflater(deflateLevel);
++            try{
++                NetworkIO.writeWorld(player, new BufferedOutputStream(new DeflaterOutputStream(stream, deflater, 8192), 8192));
++            }finally{
++                deflater.end();
++            }
++        }
+         player.con.sendStream(new WorldStream(), stream);
+ 
+         debug("Packed @ of world data to @ (@ / @)", Strings.formatByteCount(stream.size()), player.name, player.con.address, player.uuid());
+@@ -1003,6 +1034,10 @@ public class NetServer implements ApplicationListener{
+ 
+         Events.fire(new PlayerConnectionConfirmed(player));
+ 
++        if(player.con != null && !player.con.kicked){
++            netServer.entitySyncOptimizer.markNeedsFullSync(player.con);
++        }
++
+         if(player.con == null || player.con.hasConnected) return;
+ 
+         player.con.hasConnected = true;
+@@ -1319,9 +1354,13 @@ public class NetServer implements ApplicationListener{
+             if(Time.timeSinceMillis(snapshotSyncTime) >= interval){
+                 snapshotSyncTime = Time.millis();
+ 
+-                writeStateSnapshot();
++                if(stateSnapshotOptimizer.shouldSendStateSnapshot()){
++                    writeStateSnapshot();
++                }
+ 
+-                if(Vars.state.rules.fog){
++                if(BandwidthConfig.isEntityDirtySyncEnabled()){
++                    entitySyncOptimizer.syncEntities();
++                }else if(Vars.state.rules.fog){
+                     //Serialize by teams
+                     for(Team team : Team.all){ //Not Teams.active, because players can be on inactive teams
+                         var tdata = team.data();
+@@ -1344,78 +1383,89 @@ public class NetServer implements ApplicationListener{
+             }
+ 
+ 
+-            if(Groups.player.size() > 0 && Core.settings.getBool("blocksync") && blockSyncTime.poll()){
+-                writeBlockSnapshots();
++            if(Groups.player.size() > 0 && Core.settings.getBool("blocksync")){
++                if(BandwidthConfig.isBlockTimeSlicedSync()){
++                    blockSyncOptimizer.stepBlockSync();
++                }else if(blockSyncTime.poll()){
++                    writeBlockSnapshots();
++                }
+             }
+ 
+             if(Groups.player.size() > 0 && buildHealthChanged.size > 0 && healthSyncTime.poll()){
+-                healthSeq.clear();
++                if(BandwidthConfig.isEnabled()){
++                    blockSyncOptimizer.flushBuildHealthUpdates(buildHealthChanged, healthSeq);
++                }else{
++                    healthSeq.clear();
++
++                    var iter = buildHealthChanged.iterator();
++                    while(iter.hasNext){
++                        int next = iter.next();
++                        var build = world.build(next);
+ 
+-                var iter = buildHealthChanged.iterator();
+-                while(iter.hasNext){
+-                    int next = iter.next();
+-                    var build = world.build(next);
++                        //pack pos + health into update list
++                        if(build != null){
++                            healthSeq.add(next, Float.floatToRawIntBits(build.health));
++                        }
+ 
+-                    //pack pos + health into update list
+-                    if(build != null){
+-                        healthSeq.add(next, Float.floatToRawIntBits(build.health));
++                        //if size exceeds snapshot limit, send it out and begin building it up again
++                        if(healthSeq.size * 4 >= maxSnapshotSize){
++                            Call.buildHealthUpdate(healthSeq);
++                            healthSeq.clear();
++                        }
+                     }
+ 
+-                    //if size exceeds snapshot limit, send it out and begin building it up again
+-                    if(healthSeq.size * 4 >= maxSnapshotSize){
++                    //send any residual health updates
++                    if(healthSeq.size > 0){
+                         Call.buildHealthUpdate(healthSeq);
+-                        healthSeq.clear();
+                     }
+-                }
+ 
+-                //send any residual health updates
+-                if(healthSeq.size > 0){
+-                    Call.buildHealthUpdate(healthSeq);
++                    buildHealthChanged.clear();
+                 }
+-
+-                buildHealthChanged.clear();
+             }
+ 
+             //TODO: this system is a big bandwidth waster, it would be nicer to have a diff system instead
+             if(Groups.player.size() > 0 && planPreviewSyncTime.poll()){
++                if(BandwidthConfig.isPlanPreviewDirtyMulticast()){
++                    planPreviewOptimizer.syncPlanPreviews();
++                }else{
++                    if(!headless){ //update local player's plans so that clients see it
++                        player.previewPlansCurrent.clear();
++                        control.input.getSyncedPlans(player.previewPlansCurrent);
++                        player.previewPlansCurrent.truncate(maxPlayerPreviewPlans);
++                    }
+ 
+-                if(!headless){ //update local player's plans so that clients see it
+-                    player.previewPlansCurrent.clear();
+-                    control.input.getSyncedPlans(player.previewPlansCurrent);
+-                    player.previewPlansCurrent.truncate(maxPlayerPreviewPlans);
+-                }
+-
+-                Groups.player.each(player -> {
+-                    int id = ++player.lastPreviewPlanGroupServer;
+-                    plansOut.clear();
++                    Groups.player.each(player -> {
++                        int id = ++player.lastPreviewPlanGroupServer;
++                        plansOut.clear();
+ 
+-                    var plans = player.getPreviewPlans();
++                        var plans = player.getPreviewPlans();
+ 
+-                    if(plans.isEmpty()){
+-                        clientPlanSnapshotSend(player, id, null);
+-                    }else{
+-                        BuildPlan[] items = plans.items;
+-                        int size = plans.size;
+-                        //max snapshot size = 800
+-                        //max reasonable plan size = 12
+-                        //divide the two to get the size of plan batches
+-                        final int chunkSize = 900 / 12;
+-
+-                        if(size < chunkSize){
+-                            plansOut.set(plans);
+-                            clientPlanSnapshotSend(player, id, plansOut);
++                        if(plans.isEmpty()){
++                            clientPlanSnapshotSend(player, id, null);
+                         }else{
+-                            for(int i = 0; i < size; i += chunkSize){
+-                                int len = Math.min(i + chunkSize, size) - i;
+-                                plansOut.ensureCapacity(len);
+-                                System.arraycopy(items, i, plansOut.items, 0, len);
+-                                plansOut.size = len;
+-
++                            BuildPlan[] items = plans.items;
++                            int size = plans.size;
++                            //max snapshot size = 800
++                            //max reasonable plan size = 12
++                            //divide the two to get the size of plan batches
++                            final int chunkSize = 900 / 12;
++
++                            if(size < chunkSize){
++                                plansOut.set(plans);
+                                 clientPlanSnapshotSend(player, id, plansOut);
++                            }else{
++                                for(int i = 0; i < size; i += chunkSize){
++                                    int len = Math.min(i + chunkSize, size) - i;
++                                    plansOut.ensureCapacity(len);
++                                    System.arraycopy(items, i, plansOut.items, 0, len);
++                                    plansOut.size = len;
++
++                                    clientPlanSnapshotSend(player, id, plansOut);
++                                }
+                             }
+                         }
+-                    }
+-                });
++                    });
++                }
+             }
+         }catch(IOException e){
+             Log.err(e);
+diff --git a/core/src/mindustry/net/ArcNetProvider.java b/core/src/mindustry/net/ArcNetProvider.java
+index bc8ec3d14e24dc8da53078b875f4e9e218f0645c..7f1f3eec8e7f1079d4efd804b27a3df0aece4c85 100644
+--- a/core/src/mindustry/net/ArcNetProvider.java
++++ b/core/src/mindustry/net/ArcNetProvider.java
+@@ -17,6 +17,8 @@ import mindustry.net.Administration.*;
+ import mindustry.net.Net.*;
+ import mindustry.net.Packets.*;
+ import mindustryX.events.*;
++import mindustryX.features.net.*;
++import mindustryX.nativeaccel.*;
+ import net.jpountz.lz4.*;
+ 
+ import java.io.*;
+@@ -39,12 +41,16 @@ public class ArcNetProvider implements NetProvider{
+ 
+     private static final LZ4SafeDecompressor decompressor = LZ4Factory.fastestInstance().safeDecompressor();
+     private static final LZ4Compressor compressor = LZ4Factory.fastestInstance().fastCompressor();
++    private static volatile LZ4Compressor serverCompressor = createServerCompressor(6);
++    private static volatile int serverLz4Level = 6;
++    private static volatile boolean lz4FallbackUncompressed = true;
+     private static final ThreadLocal<Seq<Connection>> writeConnections = Threads.local(Seq::new);
+ 
+     private volatile int playerLimitCache, packetSpamLimit;
+     private Ratekeeper clientUdpErrorRate = new Ratekeeper();
+ 
+     public ArcNetProvider(){
++        NativeAccel.init();
+         ArcNet.errorHandler = e -> {
+             if(Log.level == LogLevel.debug){
+                 var finalCause = Strings.getFinalCause(e);
+@@ -202,6 +208,18 @@ public class ArcNetProvider implements NetProvider{
+         return server.getConnectFilter();
+     }
+ 
++    private static LZ4Compressor createServerCompressor(int level){
++        return level <= 0 ? compressor : LZ4Factory.fastestInstance().highCompressor(Mathf.clamp(level, 1, 17));
++    }
++
++    public static void reloadServerCompressor(){
++        if(Core.settings == null) return;
++        int level = BandwidthConfig.getLz4CompressionLevel();
++        serverLz4Level = level;
++        serverCompressor = createServerCompressor(level);
++        lz4FallbackUncompressed = BandwidthConfig.isLz4FallbackUncompressed();
++    }
++
+     private static boolean isLocal(InetAddress addr){
+         if(addr.isAnyLocalAddress() || addr.isLoopbackAddress()) return true;
+ 
+@@ -388,6 +406,23 @@ public class ArcNetProvider implements NetProvider{
+             return;
+         }
+ 
++        if(object instanceof Packet packet && packet.getPriority() == Packet.priorityLow){
++            var cons = writeConnections.get();
++            cons.clear();
++            for(var c : connections){
++                if(c != con && c.hasConnected) cons.add(c.connection);
++            }
++
++            if(reliable){
++                server.sendToAllTCP(object, cons);
++            }else{
++                server.sendToAllUDP(object, cons);
++            }
++
++            cons.clear();
++            return;
++        }
++
+         if(reliable){
+             server.sendToAllExceptTCP(con.connection.getID(), object);
+         }else{
+@@ -447,7 +482,7 @@ public class ArcNetProvider implements NetProvider{
+         public void sendStream(Streamable stream){
+             if(SendPacketEvent.emit(this, null, stream)) return;
+             //listeners are processed in the order they're added and each reads into the buffer greedily before the next gets a turn, so concurrent streams are sent in FIFO order
+-            connection.addListener(new InputStreamSender(stream.stream, 1024){
++            connection.addListener(new InputStreamSender(stream.stream, BandwidthConfig.getStreamChunkSize()){
+                 int id;
+ 
+                 @Override
+@@ -501,7 +536,8 @@ public class ArcNetProvider implements NetProvider{
+         //for debugging total read/write speeds
+         private static final boolean debug = false;
+ 
+-        ThreadLocal<ByteBuffer> decompressBuffer = Threads.local(() -> ByteBuffer.allocate(32768));
++        ThreadLocal<ByteBuffer> decompressBuffer = Threads.local(() -> ByteBuffer.allocateDirect(32768));
++        ThreadLocal<ByteBuffer> compressBuffer = Threads.local(() -> ByteBuffer.allocateDirect(compressor.maxCompressedLength(32768)));
+         ThreadLocal<Reads> reads = Threads.local(() -> new Reads(new ByteBufferInput(decompressBuffer.get())));
+         ThreadLocal<Writes> writes = Threads.local(() -> new Writes(new ByteBufferOutput(decompressBuffer.get())));
+ 
+@@ -536,24 +572,55 @@ public class ArcNetProvider implements NetProvider{
+                 int length = byteBuffer.getShort() & 0xffff;
+                 byte compression = byteBuffer.get();
+ 
+-                //no compression, copy over buffer
++                //no compression, copy over buffer (direct & heap safe, no .array())
+                 if(compression == 0){
+-                    buffer.position(0).limit(length);
+-                    buffer.put(byteBuffer.array(), byteBuffer.position(), length);
+-                    buffer.position(0);
++                    if(length > byteBuffer.remaining()) throw new java.nio.BufferUnderflowException();
++                    if(length > buffer.capacity()) throw new java.nio.BufferOverflowException();
++                    int startPos = byteBuffer.position();
++                    ByteBuffer dup = byteBuffer.duplicate();
++                    dup.limit(startPos + length);
++                    buffer.clear();
++                    buffer.put(dup);
++                    buffer.flip();
+                     packet.read(reads.get(), length);
+                     //move read packets forward
+-                    byteBuffer.position(byteBuffer.position() + buffer.position());
++                    byteBuffer.position(startPos + buffer.position());
+                 }else{
+                     //decompress otherwise
+                     int compressedLength = byteBuffer.limit() - byteBuffer.position();
+-                    decompressor.decompress(byteBuffer, byteBuffer.position(), compressedLength, buffer, 0, length);
++                    int startPos = byteBuffer.position();
++                    boolean usedNative = false;
++                    if(NativeAccel.isCodecEnabled() && length <= buffer.capacity()){
++                        int res;
++                        if(byteBuffer.isDirect()){
++                            res = NativeCodec.lz4DecompressDirect(byteBuffer, startPos, compressedLength, buffer, 0, length);
++                        }else if(compressedLength <= NativeCodec.STAGING_DIRECT_CAPACITY){
++                            ByteBuffer staging = NativeCodec.getStagingDirect();
++                            ByteBuffer dup = byteBuffer.duplicate();
++                            dup.limit(startPos + compressedLength);
++                            staging.put(dup);
++                            res = NativeCodec.lz4DecompressDirect(staging, 0, compressedLength, buffer, 0, length);
++                        }else{
++                            res = Integer.MIN_VALUE;
++                        }
++                        if(res >= 0){
++                            NativeAccel.recordCodecSuccess();
++                            usedNative = true;
++                        }else if(res == NativeAccel.MDTX_ERR_CODEC){
++                            throw new LZ4Exception("Native LZ4 decompression failed");
++                        }else if(res != Integer.MIN_VALUE){
++                            NativeAccel.recordCodecFailure(res);
++                        }
++                    }
++                    if(!usedNative){
++                        decompressor.decompress(byteBuffer, startPos, compressedLength, buffer, 0, length);
++                    }
+ 
+                     buffer.position(0);
+                     buffer.limit(length);
+                     packet.read(reads.get(), length);
+                     //move buffer forward based on bytes read by decompressor
+-                    byteBuffer.position(byteBuffer.position() + compressedLength);
++                    byteBuffer.position(startPos + compressedLength);
+                 }
+ 
+                 return packet;
+@@ -582,22 +649,59 @@ public class ArcNetProvider implements NetProvider{
+                 temp.limit(temp.capacity());
+                 pack.write(writes.get());
+ 
+-                short length = (short)temp.position();
++                int length = temp.position();
+ 
+                 //write length, uncompressed
+-                byteBuffer.putShort(length);
++                byteBuffer.putShort((short)length);
+ 
+                 //don't bother with small packets
+                 if(length < 36 || pack instanceof StreamChunk){
+-                    //write direct contents...
++                    //write direct contents without .array()
+                     byteBuffer.put((byte)0); //0 = no compression
+-                    byteBuffer.put(temp.array(), 0, length);
++                    temp.flip();
++                    byteBuffer.put(temp);
+                 }else{
+-                    byteBuffer.put((byte)1); //1 = compression
+-                    //write compressed data; this does not modify position!
+-                    int written = compressor.compress(temp, 0, temp.position(), byteBuffer, byteBuffer.position(), byteBuffer.remaining());
+-                    //skip to indicate the written, compressed data
+-                    byteBuffer.position(byteBuffer.position() + written);
++                    boolean isServer = net.server();
++                    var compBuf = compressBuffer.get();
++                    int written = -1;
++
++                    // Unified 1+1>2 synergy: use C++20 native liblz4 (HC on server when serverLz4Level > 0) into DirectByteBuffer
++                    if(NativeAccel.isCodecEnabled()){
++                        int mode;
++                        int level;
++                        if(isServer){
++                            int hcLevel = serverLz4Level;
++                            mode = hcLevel > 0 ? NativeCodec.LZ4_MODE_HC : NativeCodec.LZ4_MODE_FAST;
++                            level = hcLevel > 0 ? hcLevel : 1;
++                        }else{
++                            int hcThresh = NativeAccel.getLz4HcThreshold();
++                            mode = (hcThresh > 0 && length >= hcThresh) ? NativeCodec.LZ4_MODE_HC : NativeCodec.LZ4_MODE_FAST;
++                            level = (mode == NativeCodec.LZ4_MODE_HC) ? NativeAccel.getLz4HcLevel() : 1;
++                        }
++                        int res = NativeCodec.lz4CompressDirect(temp, 0, length, compBuf, 0, compBuf.capacity(), mode, level);
++                        if(res > 0){
++                            NativeAccel.recordCodecSuccess();
++                            written = res;
++                        }else if(res != NativeAccel.MDTX_ERR_BUF){
++                            NativeAccel.recordCodecFailure(res);
++                        }
++                    }
++
++                    // Seamless fallback to lz4-java when native codec is disabled or unavailable
++                    if(written < 0){
++                        LZ4Compressor comp = isServer ? serverCompressor : compressor;
++                        written = comp.compress(temp, 0, length, compBuf, 0, compBuf.capacity());
++                    }
++
++                    if(isServer && lz4FallbackUncompressed && written >= length){
++                        byteBuffer.put((byte)0); //0 = no compression fallback
++                        temp.flip();
++                        byteBuffer.put(temp);
++                    }else{
++                        byteBuffer.put((byte)1); //1 = compression
++                        compBuf.position(0).limit(written);
++                        byteBuffer.put(compBuf);
++                    }
+                 }
+             }
+ 
+diff --git a/core/src/mindustry/net/NetConnection.java b/core/src/mindustry/net/NetConnection.java
+index 5a0794a37f0052fce3de5cd340460b9868378e62..1f8dffb6c84087df1add7a1f6efb316c1cf7f00b 100644
+--- a/core/src/mindustry/net/NetConnection.java
++++ b/core/src/mindustry/net/NetConnection.java
+@@ -35,6 +35,8 @@ public abstract class NetConnection{
+     //TODO: refactor to state enum
+     public boolean hasConnected, hasBegunConnecting, determiningAssets, receivingAssets, hasDisconnected;
+     public float viewWidth, viewHeight, viewX, viewY;
++    /** Per-connection bandwidth optimizer sync state. */
++    public transient @Nullable Object bwSyncState;
+ 
+     public NetConnection(String address){
+         this.address = address;
+diff --git a/server/src/main/resources/META-INF/native/linux-x86_64/libmdtx_native.so b/server/src/main/resources/META-INF/native/linux-x86_64/libmdtx_native.so
+new file mode 100755
+index 0000000000000000000000000000000000000000..4ee47b96cab55e3530749f7bd0bfcb61c96b2911
+GIT binary patch
+literal 40040
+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
+
+literal 0
+HcmV?d00001
+
