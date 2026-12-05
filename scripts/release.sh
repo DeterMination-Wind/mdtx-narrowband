@@ -37,11 +37,13 @@ TAG="v$VERSION"
 [ -f "$JAR" ]    || { echo "缺少发布 JAR: $JAR" >&2; exit 1; }
 [ -f "$SOURCE" ] || { echo "缺少源码包: $SOURCE（先运行 scripts/build_source_bundle.sh）" >&2; exit 1; }
 
-# 三件套之外的清单文件
-SUMS="SHA256SUMS"
-MANIFEST="PATCHES.txt"
+# 三件套之外的清单文件（与源码包同目录，避免污染仓库根目录）
+OUT_DIR="$(dirname "$SOURCE")"
+SUMS="$OUT_DIR/SHA256SUMS"
+MANIFEST="$OUT_DIR/PATCHES.txt"
 
-sha256sum "$JAR" "$SOURCE" > "$SUMS"
+sha256sum "$JAR"    | sed "s#  .*#  $(basename "$JAR")#"    >  "$SUMS"
+sha256sum "$SOURCE" | sed "s#  .*#  $(basename "$SOURCE")#" >> "$SUMS"
 
 {
   echo "MDTX Narrowband $VERSION 补丁清单"

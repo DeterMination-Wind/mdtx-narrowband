@@ -44,9 +44,9 @@ fetch() { # fetch <url> <dest>
   "${CURL[@]}" -o "$2" "$1"
 }
 
-fetch "$MIRRORhttps://codeload.github.com/TinyLake/MindustryX/tar.gz/$MX_REF" "$TMP/mindustryx.tar.gz"
-fetch "$MIRRORhttps://codeload.github.com/Anuken/Mindustry/tar.gz/$WORK_REF" "$TMP/work.tar.gz"
-fetch "$MIRRORhttps://codeload.github.com/Anuken/Arc/tar.gz/$ARC_REF" "$TMP/arc.tar.gz"
+fetch "${MIRROR}https://codeload.github.com/TinyLake/MindustryX/tar.gz/$MX_REF" "$TMP/mindustryx.tar.gz"
+fetch "${MIRROR}https://codeload.github.com/Anuken/Mindustry/tar.gz/$WORK_REF" "$TMP/work.tar.gz"
+fetch "${MIRROR}https://codeload.github.com/Anuken/Arc/tar.gz/$ARC_REF" "$TMP/arc.tar.gz"
 
 TREE="$TMP/tree/$NAME"
 mkdir -p "$TREE/work" "$TREE/Arc"
