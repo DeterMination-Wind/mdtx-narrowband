@@ -2,6 +2,8 @@
 
 本目录包含面向 **MindustryX `work/` 子仓库**（基于 Mindustry v160.8 + Patch 0080 基线）生成的两份标准 Git 补丁：
 
+> 基线锁定：MindustryX 骨架 `892b21914c18`（tag `prerelease-2026.11.28.B513`），`work/` 子模块 `19a0f40d44514f4802a8b79770456e7e32e34da0`；应用本目录补丁前，必须先应用上游 `patches/picked/*` 与 `patches/client/0001..0080`。完整来源与可复现步骤见 [`../docs/UPSTREAM.md`](../docs/UPSTREAM.md)。
+
 1. `0081-feat-unified-integrate-Line-A-bandwidth-optimization.patch`
    - 合入实现线 A（`NetServer.java`、`NetConnection.java`、`ArcNetProvider.java`）与实现线 B（`PhysicsProcess.java`、`Pathfinder.java`、`ArcNetProvider.java` 1+1>2 协同压缩与原生加速库）的全部最小侵入接入点。
 2. `0082-feat-unified-merge-hardened-V2-collaborative-protoco.patch`

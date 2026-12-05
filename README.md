@@ -8,10 +8,24 @@
 
 ---
 
+## 下载
+
+| 附件 | 说明 |
+| :--- | :--- |
+| [`mindustryx-unified-server-160.8.jar`](https://github.com/DeterMination-Wind/mdtx-narrowband/releases/latest) | 可直接运行的无头服务端（内嵌三平台原生库） |
+| `mdtx-narrowband-source-160.8.tar.gz` | **完整对应源码**（上游快照 + 全部补丁 + `build.sh`），GPL-3.0 合规 |
+| `SHA256SUMS` / `PATCHES.txt` | 校验和与补丁清单 |
+
+发布 JAR 的 SHA-256：`39c5f8edb599307f59bbce564de4b90f0317a6f5517ac92f2cf764c53d3b2fad`
+
+> 仓库不再把 24 MB 的 JAR 提交进 Git，二进制与源码包统一走 [Releases](https://github.com/DeterMination-Wind/mdtx-narrowband/releases)。上游版本锁定、补丁顺序与可复现构建见 [`docs/UPSTREAM.md`](docs/UPSTREAM.md)，发版流程见 [`docs/RELEASE.md`](docs/RELEASE.md)。
+
+---
+
 ## 核心特性总览
 
 - **100% 协议向后兼容**：绝不调用 `Net.registerPacket`，原版 v160.8 与 MindustryX 客户端零改动直连。
-- **开箱即用三合一服务端 JAR**：`dist/mindustryx-unified-server-160.8.jar`（约 24 MB）已内嵌 **Linux x86_64**、**Linux ARM64** 与 **Windows x86_64** 原生库，无需宿主机安装 `liblz4` 或 `zlib`。
+- **开箱即用三合一服务端 JAR**：`mindustryx-unified-server-160.8.jar`（约 24 MB，见 [Releases](https://github.com/DeterMination-Wind/mdtx-narrowband/releases)）已内嵌 **Linux x86_64**、**Linux ARM64** 与 **Windows x86_64** 原生库，无需宿主机安装 `liblz4` 或 `zlib`。
 - **1-MTU 零 IP 分片**：`SnapshotPacker` 采用前置检查 + 双阈值动态 LZ4 预算装包（硬顶 `1280 B`、软顶 `2048 B`），彻底杜绝公网高熵大数据包触发 IPv4 分片丢包。
 - **全参数控制台热调优**：全部 24 项带宽参数与 3 项 V2 参数均通过 `Administration.Config` 注册，支持控制台 `config <key> <value>` 免重启热生效与一键回退原版。
 
@@ -33,7 +47,7 @@
 - **Java 17 或以上**（推荐 JDK 17 / JDK 21）。
 - 推荐启动命令：
   ```bash
-  java -Xms512m -Xmx2g -XX:+UseG1GC -jar dist/mindustryx-unified-server-160.8.jar
+  java -Xms512m -Xmx2g -XX:+UseG1GC -jar mindustryx-unified-server-160.8.jar
   ```
 
 ### 2. 启动验收标志
@@ -93,6 +107,8 @@
   ./gradlew :server:dist -Pbuildversion=160.8 -x :tools:pack
   ```
 
+完整的 commit 锁定、上游补丁栈顺序与可复现步骤见 [`docs/UPSTREAM.md`](docs/UPSTREAM.md)；不想自己编译可直接下载 Release 里的源码包，包内 `build.sh` 一键重建。
+
 ---
 
 ## 已知代价与权衡简表
@@ -112,4 +128,6 @@
 - [配置参数与调优预设手册](docs/CONFIG_AND_TUNING.md)
 - [全平台 C++20 原生库编译与零依赖说明](docs/CROSS_PLATFORM_NATIVE.md)
 - [生产服务器部署、验收与回滚手册](docs/DEPLOYMENT.md)
+- [上游来源与可复现构建](docs/UPSTREAM.md)
+- [发布流程（Release 三件套）](docs/RELEASE.md)
 - [MindustryX 补丁应用说明](patches/README.md)

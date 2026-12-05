@@ -1,6 +1,6 @@
 # 生产服务器部署、升级验收与回滚手册
 
-本手册适用于将 `dist/mindustryx-unified-server-160.8.jar` 部署或平滑升级至生产无头 Mindustry 服务器。
+本手册适用于将 `mindustryx-unified-server-160.8.jar`（从 [Releases](https://github.com/DeterMination-Wind/mdtx-narrowband/releases) 下载）部署或平滑升级至生产无头 Mindustry 服务器。
 
 ---
 
@@ -14,7 +14,7 @@
 
 ## 二、使用自动化脚本安全升级（推荐）
 
-将 `dist/mindustryx-unified-server-160.8.jar` 与 `scripts/deploy_mdtx_unified.sh` 上传至目标服务器同一目录后：
+将 `mindustryx-unified-server-160.8.jar` 与 `scripts/deploy_mdtx_unified.sh` 上传至目标服务器同一目录后：
 
 ### 1. systemd 托管服务
 ```bash
