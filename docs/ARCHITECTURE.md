@@ -1,4 +1,4 @@
-# 架构设计详解（`mindustryx-opt-server`）
+# 架构设计详解（`mdtx-narrowband`）
 
 本服务端在 MindustryX v160.8 架构上以**最小侵入式钩子**叠加了三层协同引擎：**服务端带宽优化层（Line A）**、**C++20 JNI 原生加速层（Line B）** 与 **V2 客户端协同协议服务端分流层**。
 

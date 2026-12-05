@@ -1,10 +1,10 @@
-# MindustryX 终极优化版服务端（`mindustryx-opt-server`）
+# MDTX Narrowband（MDTX 带宽优化）—— MindustryX 终极优化版服务端
 
 面向 **Mindustry v160.8 / MindustryX** 的生产级高性能无头服务端优化仓库，集成三大核心优化引擎：
 
 1. **服务端深度带宽优化（Line A）**：在不破坏原版协议、不要求玩家装任何 Mod 的前提下，显著削减出站流量与 UDP 发包频率（PPS），严格 1-MTU 零分片。
 2. **C++20 全平台零依赖 JNI 原生加速（Line B）**：内置自包含 `liblz4`（v1.9.4）与 `zlib`（v1.3.1）源码静态编入原生动态库，加速网络 LZ4-HC 压缩/解压、单位物理碰撞步进与流场寻路，同时保留纯 Java 无缝自动回退与熔断保护。
-3. **公网加固 V2 协同协议（服务端分流引擎）**：在同服混合场景下，原版 v160.8 / 普通 MindustryX 客户端继续走优化后的标准协议；安装了配套客户端 Mod（[`mindustryx-v2-client-mod`](https://github.com/DeterMination-Wind/mindustryx-v2-client-mod)）的玩家通过 `"v2:hello"` / `"v2:ack"` 无感握手自动升级至 V2 紧凑列式增量协议，带宽降幅可达 **85% ~ 88%**。
+3. **公网加固 V2 协同协议（服务端分流引擎）**：在同服混合场景下，原版 v160.8 / 普通 MindustryX 客户端继续走优化后的标准协议；安装了配套客户端 Mod（[`mdtx-narrowband-client`](https://github.com/DeterMination-Wind/mdtx-narrowband-client)）的玩家通过 `"v2:hello"` / `"v2:ack"` 无感握手自动升级至 V2 紧凑列式增量协议，带宽降幅可达 **85% ~ 88%**。
 
 ---
 
@@ -76,7 +76,7 @@
 
 ---
 
-## 混合同服机制（与 `mindustryx-v2-client-mod` 协同）
+## 混合同服机制（与 `mdtx-narrowband-client` 协同）
 
 1. 新玩家连接完成世界加载后，若客户端安装了 V2 Mod，会通过 Mindustry 原生 `Call.serverPacketReliable("v2:hello", ...)` 发起能力协商；原版客户端不发送此包，服务端零感知。
 2. 服务端校验 `v2ProtocolEnabled == true` 且版本匹配后，标记该连接的 `NetConnection.v2State` 为激活并回复 `"v2:ack"`。
