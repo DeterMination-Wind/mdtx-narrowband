@@ -5,7 +5,7 @@
 @file:Import("@libs/mdtx-netopt-1.1.0.jar", libraryByFile = true)
 @file:Import("mindustryX.netopt.*", defaultImport = true)
 // 远程 URL 导入示例（需 ScriptAgent 支持 URL 形式的 libraryByFile；#sha256 为完整性校验）：
-// @file:Import("https://your-host.example/releases/mdtx-netopt-1.1.0.jar#sha256=__SHA256__", libraryByFile = true)
+// @file:Import("https://your-host.example/releases/mdtx-netopt-1.1.0.jar#sha256=52e79a87cb53d1fd827b24d4d578c2438391d34c55138e9ac0ead3b6ef4b89ac", libraryByFile = true)
 
 package mindustryX.scripts
 
