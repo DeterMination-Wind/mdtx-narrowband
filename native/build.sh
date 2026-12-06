@@ -8,7 +8,7 @@ TP_LZ4="$SCRIPT_DIR/third_party/lz4"
 TP_ZLIB="$SCRIPT_DIR/third_party/zlib"
 TP_WIN_JNI="$SCRIPT_DIR/third_party/win_jni"
 BUILD_DIR="$SCRIPT_DIR/build"
-RES_DIR="$(cd "$SCRIPT_DIR/.." && pwd)/work/server/src/main/resources/META-INF/native"
+RES_DIR="$BUILD_DIR/jar-resources/META-INF/native"
 
 mkdir -p "$BUILD_DIR"
 

@@ -1,10 +1,10 @@
-# MDTX Narrowband（MDTX 带宽优化）—— MindustryX 终极优化版服务端
+# MDTX NetOpt（MDTX 带宽优化）—— MindustryX 热加载网络优化插件
 
-面向 **Mindustry v160.8 / MindustryX** 的生产级高性能无头服务端优化仓库，集成三大核心优化引擎：
+面向 **Mindustry v160.8 / MindustryX** 服务端的**零核心补丁**网络优化插件：通过 ScriptAgent4MindustryExt（`.kts` + `@file:Import`）即可热加载、热切换模式、热卸载，并支持反复 `sa reload`，无需修改或重新编译服务端。
 
-1. **服务端深度带宽优化（Line A）**：在不破坏原版协议、不要求玩家装任何 Mod 的前提下，显著削减出站流量与 UDP 发包频率（PPS），严格 1-MTU 零分片。
-2. **C++20 全平台零依赖 JNI 原生加速（Line B）**：内置自包含 `liblz4`（v1.9.4）与 `zlib`（v1.3.1）源码静态编入原生动态库，加速网络 LZ4-HC 压缩/解压、单位物理碰撞步进与流场寻路，同时保留纯 Java 无缝自动回退与熔断保护。
-3. **公网加固 V2 协同协议（服务端分流引擎）**：在同服混合场景下，原版 v160.8 / 普通 MindustryX 客户端继续走优化后的标准协议；安装了配套客户端 Mod（[`mdtx-narrowband-client`](https://github.com/DeterMination-Wind/mdtx-narrowband-client)）的玩家通过 `"v2:hello"` / `"v2:ack"` 无感握手自动升级至 V2 紧凑列式增量协议，带宽降幅可达 **85% ~ 88%**。
+1. **传输层原生压缩（Line A）**：反射包装 `ArcNetProvider` 的序列化器，把 UDP 包体换成自包含 C++20 `liblz4` HC6 / zlib 压缩，同时保持原版协议与客户端零改动。
+2. **重复包去重**：原版 / 普通 MindustryX 客户端下自动抑制重复的 `ClientPlanSnapshotReceivedCallPacket`、`StateSnapshotCallPacket`、`BlockSnapshotCallPacket`。
+3. **V2 协同协议**：装了 [`mdtx-narrowband-client`](https://github.com/DeterMination-Wind/mdtx-narrowband-client) 的玩家通过 `"v2:hello"` / `"v2:ack"` 无感升级到 1-MTU 列式增量同步，实体同步带宽降幅可达 **85% ~ 88%**；未装 Mod 的玩家继续走优化后的原版协议，**同服共存、互不干扰**。
 
 ---
 
@@ -12,122 +12,115 @@
 
 | 附件 | 说明 |
 | :--- | :--- |
-| [`mindustryx-unified-server-160.8.jar`](https://github.com/DeterMination-Wind/mdtx-narrowband/releases/latest) | 可直接运行的无头服务端（内嵌三平台原生库） |
-| `mdtx-narrowband-source-160.8.tar.gz` | **完整对应源码**（上游快照 + 全部补丁 + `build.sh`），GPL-3.0 合规 |
-| `SHA256SUMS` / `PATCHES.txt` | 校验和与补丁清单 |
+| [`mdtx-netopt-1.1.0.jar`](https://github.com/DeterMination-Wind/mdtx-narrowband/releases/latest) | 插件 JAR，内置 Linux x86_64 / Linux ARM64 / Windows x86_64 原生库 |
+| `netopt.kts` | ScriptAgent4MindustryExt 加载脚本 |
+| `mdtx-netopt-source-1.1.0.tar.gz` | **完整对应源码**（插件 Java + C++20 + 构建脚本），GPL-3.0 合规 |
+| `SHA256SUMS` | 附件校验和 |
 
-发布 JAR 的 SHA-256：`39c5f8edb599307f59bbce564de4b90f0317a6f5517ac92f2cf764c53d3b2fad`
-
-> 仓库不再把 24 MB 的 JAR 提交进 Git，二进制与源码包统一走 [Releases](https://github.com/DeterMination-Wind/mdtx-narrowband/releases)。上游版本锁定、补丁顺序与可复现构建见 [`docs/UPSTREAM.md`](docs/UPSTREAM.md)，发版流程见 [`docs/RELEASE.md`](docs/RELEASE.md)。
-
----
-
-## 核心特性总览
-
-- **100% 协议向后兼容**：绝不调用 `Net.registerPacket`，原版 v160.8 与 MindustryX 客户端零改动直连。
-- **开箱即用三合一服务端 JAR**：`mindustryx-unified-server-160.8.jar`（约 24 MB，见 [Releases](https://github.com/DeterMination-Wind/mdtx-narrowband/releases)）已内嵌 **Linux x86_64**、**Linux ARM64** 与 **Windows x86_64** 原生库，无需宿主机安装 `liblz4` 或 `zlib`。
-- **1-MTU 零 IP 分片**：`SnapshotPacker` 采用前置检查 + 双阈值动态 LZ4 预算装包（硬顶 `1280 B`、软顶 `2048 B`），彻底杜绝公网高熵大数据包触发 IPv4 分片丢包。
-- **全参数控制台热调优**：全部 24 项带宽参数与 3 项 V2 参数均通过 `Administration.Config` 注册，支持控制台 `config <key> <value>` 免重启热生效与一键回退原版。
+> 二进制与源码包只走 [Releases](https://github.com/DeterMination-Wind/mdtx-narrowband/releases)，不提交进 Git。发版流程见 [`docs/RELEASE.md`](docs/RELEASE.md)。
 
 ---
 
-## 压测实测对比（高负载 13.11 Mbps 原版基线场景）
+## 安装（三步）
 
-| 方案配置 | 客户端要求 | 实测出站带宽降幅 | UDP 包频（PPS）降幅 | MTU 分片风险 | 适用场景 |
-| :--- | :--- | :---: | :---: | :---: | :--- |
-| 原版 MindustryX v160.8 基线 | 零要求 | 基准（13.11 Mbps） | 基准 | 存在（大包 > 1472 B） | 对照基线 |
-| **本仓库默认模式（原版/普通客户端）** | **零要求（100% 原版兼容）** | **-47% 左右** | **-73% 左右** | **零分片（≤ 1280 B）** | 绝大多数公网服 |
-| **本仓库 + V2 客户端 Mod 混合同服** | 仅需玩家按需安装轻量 `"hidden": true` Mod | **-85% ~ -88%** | **-88% 左右** | **零分片（≤ 1280 B）** | 大规模多人/低带宽公网服 |
+前置：标准 MindustryX 无头服务端 + ScriptAgent4MindustryExt（开发验证版本 `3.2.1-allInOne`）。
 
----
+1. 把 `mdtx-netopt-1.1.0.jar` 放进服务端 `config/scripts/libs/`
+2. 把 `netopt.kts` 放进服务端 `config/scripts/`
+3. 服务端控制台执行：
 
-## 快速启动与热配置
-
-### 1. 运行要求
-- **Java 17 或以上**（推荐 JDK 17 / JDK 21）。
-- 推荐启动命令：
-  ```bash
-  java -Xms512m -Xmx2g -XX:+UseG1GC -jar mindustryx-unified-server-160.8.jar
-  ```
-
-### 2. 启动验收标志
-服务端正常启动后，日志应同时出现：
 ```text
-[MDTX-Native] Native acceleration active (ABI=1, codec=true, physics=true, pathfinder=true).
+sa load netopt      # 首次加载
+sa reload netopt    # 之后热重载
+netopt status
 ```
-在控制台执行 `config`，可看到 `bwOptEnabled`、`lz4CompressionLevel`、`snapshotMaxUdpPayload`、`streamChunkSize`、`v2ProtocolEnabled` 等全部配置项（默认均已开启）。
 
-### 3. 三套常用控制台热预设（免重启）
-- **全能默认模式（出厂默认）**：全部优化启用，原版与 V2 玩家混合同服最佳平衡。
-- **严格纯无损模式**（关闭视野降频、微抖动死区与生产建筑慢速分级，零视觉权衡）：
-  ```text
-  config entityAoiEnabled false
-  config entityDeadbandEnabled false
-  config blockProductionSlowTier false
-  ```
-- **一键回退原版网络行为**（排障二分定位）：
-  ```text
-  config bwOptEnabled false
-  config v2ProtocolEnabled false
-  ```
-  如需同时关闭 C++20 原生加速，在 JVM 参数追加 `-Dmdtx.native.enabled=false` 重启即可。
+加载成功时日志出现：
 
-更多参数细节见 [`docs/CONFIG_AND_TUNING.md`](docs/CONFIG_AND_TUNING.md)。
+```text
+[MDTX-NetOpt] Native C++20 liblz4 acceleration active (ABI=1, lib=...)
+[MDTX-NetOpt] Enabled v1.1.0 (mode=full, native=true, serializerHooked=true)
+```
+
+- 原生库不可用（未知平台 / 加载失败）时自动回退纯 Java `lz4-java`，功能不受影响。
+- `sa reload netopt` 可反复执行；禁用/卸载脚本时会走完整清理（恢复原序列化器、反注册全部监听器、通知 V2 客户端回退原版同步、删除临时 `.so`/`.dll`）。
+- 远程导入：可把 `netopt.kts` 里的 `@file:Import` 改成 HTTPS URL + `#sha256=...` 校验（脚本头部有示例）。
 
 ---
 
-## 全平台原生加速支持矩阵
+## 运行时模式
 
-| 目标平台 | 内嵌于发布 JAR | 外部动态库依赖 | 构建方式 |
-| :--- | :---: | :---: | :--- |
-| **Linux x86_64** | 是（`META-INF/native/linux-x86_64/libmdtx_native.so`） | **零外部依赖**（静态编入 `lz4` + `zlib`） | `native/build.sh` / CI |
-| **Linux ARM64 (aarch64)** | 是（`META-INF/native/linux-aarch64/libmdtx_native.so`） | **零外部依赖**（静态编入 `lz4` + `zlib`） | `native/build.sh --target linux-aarch64` / CI |
-| **Windows x86_64** | 是（`META-INF/native/windows-x86_64/mdtx_native.dll`） | **零外部依赖**（静态编入 `lz4` + `zlib` + MinGW 静态运行时） | `native/build.sh --target windows-x86_64` / CI |
-| **Android (arm64-v8a / armeabi-v7a)** | 按需通过 NDK 编译 | **零外部依赖** | `native/build-android.sh` + `native/CMakeLists.txt` |
-| 其他未知平台 | 自动无感回退纯 Java | 无 | 无需操作 |
+```text
+netopt status
+netopt mode <full|lossless|v2only|off>
+```
+
+| 模式 | 行为 |
+| :--- | :--- |
+| `full`（默认） | 原生 LZ4-HC6 序列化器 + Plan/State/Block 去重 + V2 协同协议 |
+| `lossless` | 原生 LZ4-HC6 序列化器 + 无损 Plan/Block 去重（不启用 V2） |
+| `v2only` | 原生 LZ4-HC6 序列化器 + 仅启用 V2 协同协议 |
+| `off` | 旁路全部优化逻辑 |
+
+`netopt` 命令需要权限 `mdtx.netopt.admin`。模式切换即时生效；从 `full`/`v2only` 切走时，会向活跃 V2 客户端发送 `v2:off` 让其平滑回到原版同步。
+
+---
+
+## 实测收益（高负载 13.11 Mbps 原版基线场景）
+
+| 服务端配置 | 客户端要求 | 出站带宽降幅 | UDP 包频（PPS）降幅 |
+| :--- | :--- | :---: | :---: |
+| 原版 MindustryX v160.8 | 零要求 | 基准（13.11 Mbps） | 基准 |
+| **本插件默认 `full`** | 零要求 | **-47% 左右** | **-73% 左右** |
+| **本插件 `full` + V2 客户端 Mod** | 可选安装轻量 Mod | **-85% ~ -88%** | **-88% 左右** |
+
+V2 帧严格 ≤ 1280 B（1-MTU 零 IP 分片），并带 `BIT_ABS_POS` 绝对坐标每 5 秒自愈与 FoW 迷雾闭环。
+
+---
+
+## 原生加速支持矩阵
+
+| 平台 | 内嵌于插件 JAR | 外部依赖 | 构建方式 |
+| :--- | :---: | :--- | :--- |
+| Linux x86_64 | 是（`META-INF/native/linux-x86_64/libmdtx_native.so`，`-march=x86-64-v2`） | 零（静态编入 `lz4` v1.9.4 + `zlib` v1.3.1） | `native/build.sh` / CI |
+| Linux ARM64 | 是（`META-INF/native/linux-aarch64/libmdtx_native.so`） | 零 | `native/build.sh` / CI |
+| Windows x86_64 | 是（`META-INF/native/windows-x86_64/mdtx_native.dll`，静态 MinGW 运行时） | 零 | `native/build.sh` / CI |
+| 其他平台 | 否 | 无 | 自动回退纯 Java |
 
 详见 [`docs/CROSS_PLATFORM_NATIVE.md`](docs/CROSS_PLATFORM_NATIVE.md)。
 
 ---
 
-## 混合同服机制（与 `mdtx-narrowband-client` 协同）
+## 从源码构建
 
-1. 新玩家连接完成世界加载后，若客户端安装了 V2 Mod，会通过 Mindustry 原生 `Call.serverPacketReliable("v2:hello", ...)` 发起能力协商；原版客户端不发送此包，服务端零感知。
-2. 服务端校验 `v2ProtocolEnabled == true` 且版本匹配后，标记该连接的 `NetConnection.v2State` 为激活并回复 `"v2:ack"`。
-3. 每个同步周期中，`EntitySyncOptimizer` 自动跳过已激活 V2 的连接，由 `V2Protocol.syncV2Connections()` 独立向其发送 1-MTU 分片列式增量帧（`"v"`）与事件批处理包（`"e"`）；未装 Mod 的玩家继续享受全部 Line A 带宽优化，互不干扰。
+```bash
+# 1. 原生库（三平台交叉编译 + ASan/UBSan 自测）
+bash native/build.sh
 
----
+# 2. 插件 JAR（需要一个 MindustryX 服务端 JAR 作为编译期 classpath）
+MINDUSTRY_JAR=/path/to/server-release.jar bash scripts/build_plugin.sh
+# 产物：dist/mdtx-netopt-<VERSION>.jar + .sha256
 
-## 源码编译与补丁应用指南
+# 3. 源码包与发布（可选）
+bash scripts/build_source_bundle.sh
+bash scripts/release.sh --skip-build
+```
 
-- 将本仓库 `src/mindustryX/` 拷贝到 MindustryX 根目录 `src/mindustryX/`，将 `native/` 拷贝到根目录 `native/`。
-- 在 MindustryX `work/` 子仓库应用 `patches/` 中的两个标准补丁（详见 [`patches/README.md`](patches/README.md)）。
-- 在 `work/` 目录执行：
-  ```bash
-  ./gradlew :server:dist -Pbuildversion=160.8 -x :tools:pack
-  ```
-
-完整的 commit 锁定、上游补丁栈顺序与可复现步骤见 [`docs/UPSTREAM.md`](docs/UPSTREAM.md)；不想自己编译可直接下载 Release 里的源码包，包内 `build.sh` 一键重建。
-
----
-
-## 已知代价与权衡简表
-
-| 模块 | 默认状态 | 潜在权衡 | 关闭/调优方式 |
-| :--- | :---: | :--- | :--- |
-| S1 单位微抖动死区（`entityDeadbandEnabled`） | 开启 | 非开火状态下机甲腿部/炮管极微幅预瞄转动在死区内跳过（开火瞬间立即关闭死区全量同步） | `config entityDeadbandEnabled false` |
-| S2 三级 AOI 降频（`entityAoiEnabled`） | 开启 | 屏幕视野 + 20 格外单位降为 1/2× 或 1/5× 频率更新（绝不删除单位，停下自动补发定帧） | `config entityAoiEnabled false` |
-| S3 生产建筑慢速分级（`blockProductionSlowTier`） | 开启 | 工厂/发电机/分离机同步周期放宽至 12s（炮台/核心/建造块保持 6s 变化即发） | `config blockProductionSlowTier false` |
-| V2 协议量化（`v2ProtocolEnabled`） | 开启 | 仅对装了 V2 Mod 的客户端生效，坐标量化精度为 1/64 格（0.125 px），每 5 秒绝对坐标自愈 | `config v2ProtocolEnabled false` |
+`VERSION` 文件是唯一版本来源；构建脚本会把它写入产物文件名。
 
 ---
 
 ## 文档索引
 
-- [架构设计详解（带宽优化 + C++20 JNI + V2 分流）](docs/ARCHITECTURE.md)
-- [配置参数与调优预设手册](docs/CONFIG_AND_TUNING.md)
-- [全平台 C++20 原生库编译与零依赖说明](docs/CROSS_PLATFORM_NATIVE.md)
-- [生产服务器部署、验收与回滚手册](docs/DEPLOYMENT.md)
-- [上游来源与可复现构建](docs/UPSTREAM.md)
-- [发布流程（Release 三件套）](docs/RELEASE.md)
-- [MindustryX 补丁应用说明](patches/README.md)
+- [架构设计（序列化器包装 + 去重 + V2 协议 + 原生层）](docs/ARCHITECTURE.md)
+- [运行时模式与调优](docs/CONFIG_AND_TUNING.md)
+- [部署、热重载、验收与回滚](docs/DEPLOYMENT.md)
+- [三平台原生库与零依赖说明](docs/CROSS_PLATFORM_NATIVE.md)
+- [发布流程（JAR + kts + 源码包 + 校验和）](docs/RELEASE.md)
+- [兼容性与上游基线](docs/UPSTREAM.md)
+
+---
+
+## 版本说明
+
+- **1.1.0**：仓库转为「热加载插件」形态，取代此前的「补丁版可执行服务端 JAR + 24 MB 源码包」流程；`v160.8` 及更早的 Release 仍可下载，但不再维护。

@@ -1,67 +1,90 @@
-# 生产服务器部署、升级验收与回滚手册
+# 部署、验收与回滚
 
-本手册适用于将 `mindustryx-unified-server-160.8.jar`（从 [Releases](https://github.com/DeterMination-Wind/mdtx-narrowband/releases) 下载）部署或平滑升级至生产无头 Mindustry 服务器。
+适用于已安装 **ScriptAgent4MindustryExt**（开发验证版本 `3.2.1-allInOne`）的标准 MindustryX 无头服务端。插件只读写 `config/scripts/` 下的两个文件与运行时临时目录，**不触碰 `config/maps|saves|mods|settings.bin`**。
 
----
+## 一、首次部署
 
-## 一、前置要求与安全红线
-
-1. **Java 版本**：必须为 **Java 17 及以上**（`java -version` 显示 `17.x` 或 `21.x`）。
-2. **只替换服务端程序 JAR**：绝不删除或改动 `config/maps/`、`config/saves/`、`config/mods/`、`config/settings.bin`。
-3. **强制保留回滚备份**：替换前必须保留带时间戳的原 JAR 备份（`scripts/deploy_mdtx_unified.sh` 已自动完成）。
-
----
-
-## 二、使用自动化脚本安全升级（推荐）
-
-将 `mindustryx-unified-server-160.8.jar` 与 `scripts/deploy_mdtx_unified.sh` 上传至目标服务器同一目录后：
-
-### 1. systemd 托管服务
-```bash
-chmod +x deploy_mdtx_unified.sh
-bash deploy_mdtx_unified.sh /path/to/server-release.jar mindustry.service
-```
-脚本将自动执行：停止服务 → 备份原 JAR（`<TARGET_JAR>.bak.<timestamp>`）→ 原子替换 → 启动服务并打印状态。
-
-### 2. MCSManager / Docker / screen / tmux 托管
-1. 先在面板或控制台向原实例发送 `stop` 等待存档写盘并完全退出。
-2. 仅执行备份与原子替换（不传服务名）：
-   ```bash
-   bash deploy_mdtx_unified.sh /path/to/server-release.jar
-   ```
-3. 通过原面板、Docker 容器或启动脚本重新拉起实例。
-
----
-
-## 三、上线验收清单（必须全部通过）
-
-1. **原生 C++20 加速激活**：查看启动日志，确认出现：
-   ```text
-   [MDTX-Native] Native acceleration active (ABI=1, codec=true, physics=true, pathfinder=true).
-   ```
-   > 若日志提示 `Native acceleration unavailable (...), falling back to pure Java.`，服务端仍可 100% 正常工作（仅回退纯 Java 实现），可检查 CPU 指令集或运行用户的临时目录写权限。
-2. **配置项加载核验**：在控制台执行 `config`，确认以下核心键存在且无 `[E]` 报错日志：
-   - `bwOptEnabled` = `true`
-   - `lz4CompressionLevel` = `6`
-   - `snapshotMaxUdpPayload` = `1280`
-   - `streamChunkSize` = `8192`
-   - `v2ProtocolEnabled` = `true`
-3. **联机实测**：使用原版 v160.8 客户端与 MindustryX 客户端分别直连测试进图、单位移动、建筑同步、蓝图预览与 `/sync` 重载。
-
----
-
-## 四、一键回滚步骤
-
-若升级后出现启动失败、第三方插件不兼容或异常堆栈，立即回滚：
-
-```bash
-# systemd 示例
-systemctl stop mindustry.service
-cp -a /path/to/server-release.jar.bak.<TIMESTAMP> /path/to/server-release.jar
-systemctl start mindustry.service
-```
-如仅需临时关闭网络优化而无需重启服务，可直接在控制台执行：
 ```text
-config bwOptEnabled false
-config v2ProtocolEnabled false
+服务端根目录/
+└── config/
+    └── scripts/
+        ├── netopt.kts
+        └── libs/
+            └── mdtx-netopt-<VERSION>.jar
 ```
+
+1. 上传 JAR 到 `config/scripts/libs/`，`netopt.kts` 到 `config/scripts/`。
+2. 校验完整性：
+
+   ```bash
+   cd config/scripts/libs
+   sha256sum -c mdtx-netopt-<VERSION>.jar.sha256
+   ```
+
+3. 控制台加载：
+
+   ```text
+   sa load netopt      # 首次
+   sa reload netopt    # 热重载
+   netopt status
+   ```
+
+## 二、验收标志
+
+加载成功的日志（顺序可能略有差异）：
+
+```text
+[MDTX-NetOpt] Native C++20 liblz4 acceleration active (ABI=1, lib=...)
+[MDTX-NetOpt] Enabled v<version> (mode=full, native=true, serializerHooked=true)
+```
+
+`netopt status` 应满足：
+
+- `enabled=true`
+- `serializerHooked=true`
+- `native=true`（若为 `false`，见下方排查）
+- 有玩家在线时 `v2Clients` 随 V2 客户端进图增加，`v2Frames` 持续增长
+- `saved(...)` 计数持续增长
+
+## 三、热重载与热切换
+
+```text
+sa reload netopt          # 重新加载脚本与 JAR（完整 disable → enable）
+netopt mode lossless      # 在线切换模式
+netopt mode full
+```
+
+`sa reload` 是安全闭环：先 `disable()`（恢复原序列化器、反注册监听器、通知客户端回退），再 `enable()`。反复执行不会累积监听器或残留原生库。
+
+## 四、升级
+
+1. 覆盖 `config/scripts/libs/mdtx-netopt-<新版本>.jar`（旧文件可保留用于回滚）。
+2. 同步更新 `netopt.kts` 里的 `@file:Import` 文件名。
+3. `sa reload netopt`，再次核对 `netopt status` 的版本号。
+
+## 五、回滚
+
+| 场景 | 操作 |
+| :--- | :--- |
+| 仅想临时关闭优化 | `netopt mode off` |
+| 想完全卸载插件 | 移除 `netopt.kts`（或执行 ScriptAgent 的卸载/禁用），再 `sa reload netopt`；也可 `sa reload` 前把 `netopt.kts` 改为空脚本来触发 `onDisable` |
+| 想回到旧版本 JAR | 换回旧 JAR 与对应 `@file:Import` 行，`sa reload netopt` |
+| 插件疑似导致异常 | `sa reload` 卸载插件后观察；仍异常则与插件无关 |
+
+`disable()` 会给所有活跃 V2 客户端发送 `v2:off` + 1 帧空实体快照，**不会造成 20 秒超时断连**。
+
+## 六、排查
+
+| 现象 | 原因与处理 |
+| :--- | :--- |
+| `netopt` 命令不存在 | `netopt.kts` 未被 ScriptAgent 扫描到：确认在 `config/scripts/`，执行 `sa reload netopt`（或先 `sa scan`） |
+| 日志 `Native acceleration unavailable (...)` | 平台不在内嵌矩阵（macOS / 非 x86_64/ARM64）、系统禁止临时目录执行、或 `mdtx.native.enabled=false`；自动回退纯 Java，功能正常 |
+| `serializerHooked=false` | 序列化器反射替换失败（MindustryX 版本变更导致字段名变化）；请附日志提 issue |
+| `javaFallback` 持续增长 | 原生库加载后不可用（ABI 不匹配等），检查日志中的 `Native C++20 ... active` 是否存在 |
+| V2 客户端带宽无改善 | 确认服务端 `mode=full` 或 `v2only`，客户端日志出现 `[V2] Server acknowledged V2 protocol` |
+
+## 七、生产建议
+
+- 首次上线先以 `netopt mode lossless` 跑一段时间，确认无异常后再切 `full`。
+- 变更前后各执行一次 `netopt status` 并留存日志，便于对比节省量。
+- 插件不影响原版协议，可在任意时刻 `sa reload` 回退，无需重启服务端。

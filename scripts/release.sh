@@ -1,91 +1,101 @@
 #!/usr/bin/env bash
-# 发布一个版本：二进制 JAR + 完整源码包 + 补丁清单 + SHA256SUMS。
+# 发布一个插件版本：JAR + netopt.kts + 完整源码包 + SHA256SUMS。
 #
 # 用法：
-#   bash scripts/release.sh [--version 160.8] [--jar PATH] [--source PATH] [--draft]
+#   bash scripts/release.sh [--version 1.1.0] [--draft] [--skip-build]
 #
-# 默认约定：
-#   --jar    dist/mindustryx-unified-server-<version>.jar
-#   --source dist-source/mdtx-narrowband-source-<version>.tar.gz
+# 约定：
+#   dist/mdtx-netopt-<version>.jar                 （scripts/build_plugin.sh 产物）
+#   dist-source/mdtx-netopt-source-<version>.tar.gz（scripts/build_source_bundle.sh 产物）
 #
-# 依赖：gh（已 gh auth login）+ git（读取远程仓库地址）。
+# 依赖：gh（已 gh auth login）。
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$REPO_ROOT"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
 
-VERSION="160.8"
-JAR=""
-SOURCE=""
+VERSION="$(tr -d '[:space:]' < VERSION)"
 DRAFT=()
+SKIP_BUILD=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="$2"; shift 2 ;;
-    --jar) JAR="$2"; shift 2 ;;
-    --source) SOURCE="$2"; shift 2 ;;
     --draft) DRAFT=(--draft); shift ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    --skip-build) SKIP_BUILD=1; shift ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 1 ;;
   esac
 done
 
-[ -n "$JAR" ] || JAR="dist/mindustryx-unified-server-$VERSION.jar"
-[ -n "$SOURCE" ] || SOURCE="dist-source/mdtx-narrowband-source-$VERSION.tar.gz"
+JAR="dist/mdtx-netopt-$VERSION.jar"
+KTS="plugin/netopt.kts"
+SOURCE="dist-source/mdtx-netopt-source-$VERSION.tar.gz"
 TAG="v$VERSION"
 
-[ -f "$JAR" ]    || { echo "缺少发布 JAR: $JAR" >&2; exit 1; }
-[ -f "$SOURCE" ] || { echo "缺少源码包: $SOURCE（先运行 scripts/build_source_bundle.sh）" >&2; exit 1; }
+if [[ "$SKIP_BUILD" == "0" ]]; then
+  bash scripts/build_plugin.sh
+  bash scripts/build_source_bundle.sh
+fi
 
-# 三件套之外的清单文件（与源码包同目录，避免污染仓库根目录）
+[ -f "$JAR" ]    || { echo "缺少插件 JAR: $JAR" >&2; exit 1; }
+[ -f "$KTS" ]    || { echo "缺少加载脚本: $KTS" >&2; exit 1; }
+[ -f "$SOURCE" ] || { echo "缺少源码包: $SOURCE" >&2; exit 1; }
+
 OUT_DIR="$(dirname "$SOURCE")"
 SUMS="$OUT_DIR/SHA256SUMS"
-MANIFEST="$OUT_DIR/PATCHES.txt"
 
-sha256sum "$JAR"    | sed "s#  .*#  $(basename "$JAR")#"    >  "$SUMS"
-sha256sum "$SOURCE" | sed "s#  .*#  $(basename "$SOURCE")#" >> "$SUMS"
-
-{
-  echo "MDTX Narrowband $VERSION 补丁清单"
-  echo "生成时间: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo
-  echo "上游锁定："
-  echo "  MindustryX 892b21914c18 (prerelease-2026.11.28.B513)"
-  echo "  Anuken/Mindustry 19a0f40d44514f4802a8b79770456e7e32e34da0 (work 子模块)"
-  echo "  Anuken/Arc 2f367c89060e89f743982012fba27c932736b050"
-  echo "  JDK 21"
-  echo
-  echo "MindustryX 上游补丁: patches/picked/* + patches/client/0001..0080"
-  echo "MDTX Narrowband 补丁:"
-  for p in patches/0*.patch; do
-    echo "  $(basename "$p")  sha256=$(sha256sum "$p" | cut -d' ' -f1)"
-  done
-} > "$MANIFEST"
+(
+  cd "$ROOT"
+  sha256sum "$JAR" "$SOURCE" "$KTS" | sed 's#  .*/#  #' > "$SUMS"
+)
 
 NOTES="$(mktemp)"
 trap 'rm -f "$NOTES"' EXIT
 cat > "$NOTES" <<EOF
-## MDTX Narrowband（MDTX 带宽优化）$VERSION
+## MDTX NetOpt $VERSION（SA4M 热加载网络优化插件）
+
+零核心补丁、可热加载 / 热卸载 / \`sa reload\` 的网络优化插件，面向标准 MindustryX 服务端。
 
 ### 下载
-- \`$(basename "$JAR")\` — 开箱即用三合一无头服务端（内嵌 Linux x86_64 / Linux ARM64 / Windows x86_64 原生库）
-- \`$(basename "$SOURCE")\` — 完整对应源码（GPL-3.0 合规，含构建脚本，见包内 \`SOURCE.md\`）
-- \`PATCHES.txt\` / \`SHA256SUMS\` — 补丁清单与校验和
+
+| 附件 | 说明 |
+| :--- | :--- |
+| \`$(basename "$JAR")\` | 插件 JAR，内置 Linux x86_64 / Linux ARM64 / Windows x86_64 原生 LZ4-HC 库 |
+| \`netopt.kts\` | ScriptAgent4MindustryExt 加载脚本 |
+| \`$(basename "$SOURCE")\` | 完整对应源码（GPL-3.0，见包内 \`SOURCE.md\`） |
+| \`SHA256SUMS\` | 校验和 |
+
+### 安装
+
+1. \`$(basename "$JAR")\` → 服务端 \`config/scripts/libs/\`
+2. \`netopt.kts\` → 服务端 \`config/scripts/\`
+3. 控制台执行 \`sa load netopt\`（首次）或 \`sa reload netopt\`（热重载），然后 \`netopt status\` 验证
+
+### 模式
+
+| 模式 | 行为 |
+| :--- | :--- |
+| \`full\`（默认） | 原生 LZ4-HC6 + Plan/State/Block 去重 + V2 协同协议 |
+| \`lossless\` | 原生 LZ4-HC6 + 无损 Plan/Block 去重（不启用 V2） |
+| \`v2only\` | 原生 LZ4-HC6 + 仅 V2 协同协议 |
+| \`off\` | 旁路全部优化 |
+
+运行时切换：\`netopt mode <full|lossless|v2only|off>\`（权限 \`mdtx.netopt.admin\`）。
 
 ### 校验
+
 \`\`\`bash
 sha256sum -c SHA256SUMS
 \`\`\`
 
-### 升级说明
-- 仅替换服务端 JAR，不要改动 \`config/maps|saves|mods|settings.bin\`。
-- 部署与回滚流程见 \`docs/DEPLOYMENT.md\`。
+部署、回滚与调优见 \`docs/DEPLOYMENT.md\`、\`docs/CONFIG_AND_TUNING.md\`。
 EOF
 
 echo ">> 创建 Release $TAG"
 gh release create "$TAG" \
-  "$JAR" "$SOURCE" "$SUMS" "$MANIFEST" \
-  --title "MDTX Narrowband $VERSION" \
+  "$JAR" "$KTS" "$SOURCE" "$SUMS" \
+  --title "MDTX NetOpt $VERSION" \
   --notes-file "$NOTES" \
   --latest \
   "${DRAFT[@]}"

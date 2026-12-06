@@ -1,4 +1,4 @@
-package mindustryX.features.net.v2;
+package mindustryX.netopt;
 
 import arc.math.Angles;
 import arc.math.Mathf;

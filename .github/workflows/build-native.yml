@@ -4,12 +4,12 @@ on:
   push:
     paths:
       - 'native/**'
-      - 'src/mindustryX/nativeaccel/**'
+      - 'plugin/src/mindustryX/nativeaccel/**'
       - '.github/workflows/build-native.yml'
   pull_request:
     paths:
       - 'native/**'
-      - 'src/mindustryX/nativeaccel/**'
+      - 'plugin/src/mindustryX/nativeaccel/**'
   workflow_dispatch:
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
           sudo apt-get install -y g++ g++-aarch64-linux-gnu g++-mingw-w64-x86-64
       - name: Build Linux x86_64, Linux ARM64, Windows x86_64 + ASan/UBSan tests
         run: bash native/build.sh
-      - name: Upload desktop/server native artifacts
+      - name: Upload native artifacts
         uses: actions/upload-artifact@v4
         with:
           name: mdtx-native-desktop
@@ -35,22 +35,3 @@ jobs:
             native/build/linux-x86_64/libmdtx_native.so
             native/build/linux-aarch64/libmdtx_native.so
             native/build/windows-x86_64/mdtx_native.dll
-
-  android-ndk:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Setup Android NDK
-        uses: nttld/setup-ndk@v1
-        id: setup-ndk
-        with:
-          ndk-version: r26d
-      - name: Build Android ABIs (arm64-v8a, armeabi-v7a, x86_64)
-        env:
-          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-        run: bash native/build-android.sh
-      - name: Upload Android jniLibs
-        uses: actions/upload-artifact@v4
-        with:
-          name: mdtx-native-android
-          path: work/android/src/main/jniLibs/**/*.so

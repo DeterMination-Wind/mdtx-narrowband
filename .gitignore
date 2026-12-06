@@ -1,6 +1,6 @@
-# Gradle & Java
+# Java / build outputs
 .gradle/
-/build/
+build/
 *.class
 *.log
 
@@ -17,6 +17,6 @@ config/
 .vscode/
 .DS_Store
 
-# 发布产物：二进制走 GitHub Releases，源码包本地生成，均不入库
+# 发布产物只走 GitHub Releases，不入库
 dist/
 dist-source/

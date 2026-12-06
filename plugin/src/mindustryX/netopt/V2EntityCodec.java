@@ -1,4 +1,4 @@
-package mindustryX.features.net.v2;
+package mindustryX.netopt;
 
 import arc.math.Mathf;
 import arc.struct.IntIntMap;
@@ -181,7 +181,7 @@ public final class V2EntityCodec{
     // =========================================================================
 
     public static List<byte[]> encodeSnapshotsForConnection(
-        Player player, V2Protocol.ConnectionState st, long nowMs, float drThreshold,
+        Player player, NetOptPlugin.ConnState st, long nowMs, float drThreshold,
         boolean needKeepalive, boolean compressInner, int maxWireBytes){
 
         List<UnitRecord> units = new ArrayList<>(64);

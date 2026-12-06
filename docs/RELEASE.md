@@ -1,76 +1,76 @@
-# 发布流程（Release 三件套）
+# 发布流程
 
-本项目遵循 GPL-3.0 的分发要求：**每次发布二进制，必须同时提供对应源码**。因此仓库不再把 JAR 提交进 Git（避免仓库膨胀、也避免二进制散落），而是每次发版产出固定三件套：
+每次发布二进制都同时提供**完整对应源码**（GPL-3.0 要求）。仓库不提交 JAR，产物统一走 GitHub Releases。
+
+## 附件约定
 
 | 附件 | 内容 | 生成方式 |
 | :--- | :--- | :--- |
-| `mindustryx-unified-server-<ver>.jar` | 可执行无头服务端 | 见 [`UPSTREAM.md`](UPSTREAM.md) 的构建命令 |
-| `mdtx-narrowband-source-<ver>.tar.gz` | 完整对应源码（上游快照 + 全部补丁 + 覆盖层 + `build.sh`） | `scripts/build_source_bundle.sh` |
-| `PATCHES.txt` + `SHA256SUMS` | 补丁清单（含 sha256）、附件校验和 | `scripts/release.sh` 自动生成 |
+| `mdtx-netopt-<ver>.jar` | 插件（classes + 三平台原生库） | `scripts/build_plugin.sh` |
+| `netopt.kts` | ScriptAgent 加载脚本（与 JAR 版本匹配） | 仓库内 `plugin/netopt.kts` |
+| `mdtx-netopt-source-<ver>.tar.gz` | 插件 Java + C++ + 构建脚本 + 文档 | `scripts/build_source_bundle.sh` |
+| `SHA256SUMS` | 三个附件的校验和 | `scripts/release.sh` |
 
-## 一、准备二进制
+## 一、改版本号
 
-```bash
-# 在 MindustryX 源码树中按 docs/UPSTREAM.md 应用补丁后
-cd work
-./gradlew :server:dist -Pbuildversion=160.8 -x :tools:pack
-# 产物：work/server/build/libs/server-release.jar
+版本唯一来源是仓库根目录的 `VERSION` 文件，同时需要同步：
 
-# 放到本仓库约定位置
-cp work/server/build/libs/server-release.jar /path/to/mdtx-narrowband/dist/mindustryx-unified-server-160.8.jar
-```
+1. `VERSION`（如 `1.1.0`）
+2. `plugin/src/mindustryX/netopt/NetOptPlugin.java` 的 `VERSION` 常量
+3. `plugin/netopt.kts` 中 `@file:Import("libs/mdtx-netopt-<ver>.jar")` 的文件名（若使用远程 URL，同时更新 `#sha256=`）
 
-`dist/` 已被 `.gitignore` 忽略，只作为本地发布暂存目录。
-
-## 二、生成源码包
+## 二、构建
 
 ```bash
+# 原生库（若 native/ 未变更可跳过，直接使用 native/build 现有产物）
+bash native/build.sh
+
+# 插件 JAR（MINDUSTRY_JAR 指向一个 MindustryX 服务端 JAR）
+MINDUSTRY_JAR=/path/to/server-release.jar bash scripts/build_plugin.sh
+# 产物：dist/mdtx-netopt-<ver>.jar 与 .sha256
+
+# 源码包
 bash scripts/build_source_bundle.sh
-# 产物：dist-source/mdtx-narrowband-source-160.8.tar.gz
+# 产物：dist-source/mdtx-netopt-source-<ver>.tar.gz
 ```
 
-脚本会：
-
-1. 按 `docs/UPSTREAM.md` 锁定的 commit 下载三个上游源码快照（`codeload.github.com`）；
-2. 依次应用 MindustryX `picked` → `client/0001..0080` → 本仓库 `0081`/`0082`；
-3. 铺入 `src/mindustryX/`、`native/` 覆盖层，附带 `MDTX-docs/`、`MDTX-patches/`；
-4. 生成包内 `SOURCE.md`（来源表 + 校验说明）与 `build.sh`；
-5. 输出 tar.gz 并打印 SHA-256。
-
-可选参数：
+发布前检查 JAR 内容：
 
 ```bash
-bash scripts/build_source_bundle.sh \
-  --version 160.8 \
-  --out /data/release \
-  --mindustryx-ref 892b21914c18 \
-  --work-ref 19a0f40d44514f4802a8b79770456e7e32e34da0 \
-  --arc-ref 2f367c89060e89f743982012fba27c932736b050
-
-# 网络受限时
-GITHUB_MIRROR=https://gh-proxy.net/ bash scripts/build_source_bundle.sh
-# 或
-CURL_PROXY=http://127.0.0.1:7877 bash scripts/build_source_bundle.sh
+unzip -l dist/mdtx-netopt-<ver>.jar
+# 应包含 mindustryX/netopt/*.class、mindustryX/nativeaccel/*.class
+# 以及 META-INF/native/{linux-x86_64,linux-aarch64,windows-x86_64}/
 ```
 
 ## 三、创建 Release
 
 ```bash
-bash scripts/release.sh --version 160.8
-# 先预览可加 --draft
+bash scripts/release.sh --skip-build          # 使用已构建产物
+bash scripts/release.sh --skip-build --draft  # 草稿预览
 ```
 
-脚本会校验两件产物存在，生成 `SHA256SUMS`（jar + source）和 `PATCHES.txt`（上游锁定 commit + 本仓库补丁及其 sha256），然后 `gh release create` 一并上传。
+脚本会生成 `SHA256SUMS`、撰写 Release 说明并 `gh release create --latest` 上传四个附件。
 
 发布后核对：
 
 ```bash
-gh release view v160.8 --json assets --jq '.assets[] | .name + " " + (.size|tostring)'
+gh release view v<ver> --json assets --jq '.assets[] | .name + " " + (.size|tostring)'
 ```
 
-确认 `.jar` 附件**只有一个**（Mindustry 游戏内安装器只认第一个 `.jar`，见工作区 `AGENTS.md` 的发布安全条款）。
+## 四、冒烟验证（建议每次发版前）
 
-## 四、版本号约定
+在一个测试服务端上：
 
-- `160.8` 表示 Mindustry 上游版本；本项目自身的迭代以补丁序号（0081/0082…）体现，不单独造语义化版本号。
-- 若升级上游基线（新的 MindustryX 快照），同步更新 `docs/UPSTREAM.md` 的三个 commit 与 `scripts/build_source_bundle.sh` 的默认值，再发新 Release。
+```text
+sa reload netopt
+netopt status
+netopt mode lossless
+netopt mode full
+sa reload netopt
+```
+
+确认：加载日志含 `Native ... active` 与 `Enabled v<ver>`；`status` 中 `serializerHooked=true`；反复 `sa reload` 不报 `already loaded in another classloader`。
+
+## 五、兼容性说明
+
+插件依赖 MindustryX 的 `mindustryX.events.SendPacketEvent`、`mindustryX.gen.ClientPlanSnapshotReceivedCallPacket` 与 `Net.fakeServer`，并要求 ScriptAgent4MindustryExt 支持 `@file:Import` 与包内脚本类加载。基线版本见 [`UPSTREAM.md`](UPSTREAM.md)。
