@@ -1,10 +1,12 @@
 # MDTX NetOpt（MDTX 带宽优化）—— MindustryX 热加载网络优化插件
 
-面向 **Mindustry v160.8 / MindustryX** 服务端的**零核心补丁**网络优化插件：通过 ScriptAgent4MindustryExt（`.kts` + `@file:Import`）即可热加载、热切换模式、热卸载，并支持反复 `sa reload`，无需修改或重新编译服务端。
+面向 **Mindustry v160.8 / MindustryX** 服务端的**零核心补丁**网络优化插件：通过 ScriptAgent4MindustryExt（`.kts` + `@file:Import`）即可实现热加载、在线切换模式、热卸载以及反复 `sa reload`，无需修改或重新编译服务端。
 
-1. **传输层原生压缩（Line A）**：反射包装 `ArcNetProvider` 的序列化器，把 UDP 包体换成自包含 C++20 `liblz4` HC6 / zlib 压缩，同时保持原版协议与客户端零改动。
-2. **重复包去重**：原版 / 普通 MindustryX 客户端下自动抑制重复的 `ClientPlanSnapshotReceivedCallPacket`、`StateSnapshotCallPacket`、`BlockSnapshotCallPacket`。
-3. **V2 协同协议**：装了 [`mdtx-narrowband-client`](https://github.com/DeterMination-Wind/mdtx-narrowband-client) 的玩家通过 `"v2:hello"` / `"v2:ack"` 无感升级到 1-MTU 列式增量同步，实体同步带宽降幅可达 **85% ~ 88%**；未装 Mod 的玩家继续走优化后的原版协议，**同服共存、互不干扰**。
+## 核心特性
+
+1. **传输层原生压缩**：通过反射包装 `ArcNetProvider` 的序列化器，使用自包含的 C++20 `liblz4` HC6 / zlib 压缩 UDP 包体，保持原版协议兼容且客户端零改动。
+2. **重复包去重**：针对原版与普通 MindustryX 客户端，自动抑制重复的 `ClientPlanSnapshotReceivedCallPacket`、`StateSnapshotCallPacket` 与 `BlockSnapshotCallPacket`。
+3. **V2 协同协议**：安装 [`mdtx-narrowband-client`](https://github.com/DeterMination-Wind/mdtx-narrowband-client) 的客户端通过 `"v2:hello"` / `"v2:ack"` 无感升级至 1-MTU 列式增量同步，实体同步带宽降幅可达 **85% ~ 88%**；未安装 Mod 的客户端继续使用优化后的原版协议，**同服共存、互不干扰**。
 
 ---
 
@@ -14,37 +16,37 @@
 | :--- | :--- |
 | [`mdtx-netopt-1.1.0.jar`](https://github.com/DeterMination-Wind/mdtx-narrowband/releases/latest) | 插件 JAR，内置 Linux x86_64 / Linux ARM64 / Windows x86_64 原生库 |
 | `netopt.kts` | ScriptAgent4MindustryExt 加载脚本 |
-| `mdtx-netopt-source-1.1.0.tar.gz` | **完整对应源码**（插件 Java + C++20 + 构建脚本），GPL-3.0 合规 |
-| `SHA256SUMS` | 附件校验和 |
+| `mdtx-netopt-source-1.1.0.tar.gz` | **完整对应源码**（插件 Java + C++20 + 构建脚本），符合 GPL-3.0 协议要求 |
+| `SHA256SUMS` | 附件 SHA-256 校验和 |
 
-> 二进制与源码包只走 [Releases](https://github.com/DeterMination-Wind/mdtx-narrowband/releases)，不提交进 Git。发版流程见 [`docs/RELEASE.md`](docs/RELEASE.md)。
+> 二进制产物与源码包仅通过 [Releases](https://github.com/DeterMination-Wind/mdtx-narrowband/releases) 分发，不提交至 Git 仓库。发版流程见 [`docs/RELEASE.md`](docs/RELEASE.md)。
 
 ---
 
 ## 安装（三步）
 
-前置：标准 MindustryX 无头服务端 + ScriptAgent4MindustryExt（开发验证版本 `3.2.1-allInOne`）。
+前置条件：标准 MindustryX 无头服务端 + ScriptAgent4MindustryExt（开发验证版本 `3.2.1-allInOne`）。
 
-1. 把 `mdtx-netopt-1.1.0.jar` 放进服务端 `config/scripts/libs/`
-2. 把 `netopt.kts` 放进服务端 `config/scripts/`
-3. 服务端控制台执行：
+1. 将 `mdtx-netopt-1.1.0.jar` 放入服务端 `config/scripts/libs/` 目录。
+2. 将 `netopt.kts` 放入服务端 `config/scripts/` 目录。
+3. 在服务端控制台执行：
 
 ```text
 sa load netopt      # 首次加载
-sa reload netopt    # 之后热重载
+sa reload netopt    # 后续热重载
 netopt status
 ```
 
-加载成功时日志出现：
+加载成功后，控制台日志将输出：
 
 ```text
 [MDTX-NetOpt] Native C++20 liblz4 acceleration active (ABI=1, lib=...)
 [MDTX-NetOpt] Enabled v1.1.0 (mode=full, native=true, serializerHooked=true)
 ```
 
-- 原生库不可用（未知平台 / 加载失败）时自动回退纯 Java `lz4-java`，功能不受影响。
-- `sa reload netopt` 可反复执行；禁用/卸载脚本时会走完整清理（恢复原序列化器、反注册全部监听器、通知 V2 客户端回退原版同步、删除临时 `.so`/`.dll`）。
-- 远程导入：可把 `netopt.kts` 里的 `@file:Import` 改成 HTTPS URL + `#sha256=...` 校验（脚本头部有示例）。
+- 原生库不可用（未知平台或加载失败）时会自动回退至纯 Java `lz4-java`，核心功能不受影响。
+- `sa reload netopt` 支持反复执行；禁用或卸载脚本时会自动执行完整清理（恢复原序列化器、反注册全部监听器、通知 V2 客户端回退至原版同步、删除临时 `.so` / `.dll` 文件）。
+- 支持远程导入：可将 `netopt.kts` 中的 `@file:Import` 修改为 HTTPS URL 并附带 `#sha256=...` 校验（详见脚本头部示例）。
 
 ---
 
@@ -57,12 +59,12 @@ netopt mode <full|lossless|v2only|off>
 
 | 模式 | 行为 |
 | :--- | :--- |
-| `full`（默认） | 原生 LZ4-HC6 序列化器 + Plan/State/Block 去重 + V2 协同协议 |
-| `lossless` | 原生 LZ4-HC6 序列化器 + 无损 Plan/Block 去重（不启用 V2） |
+| `full`（默认） | 原生 LZ4-HC6 序列化器 + Plan / State / Block 去重 + V2 协同协议 |
+| `lossless` | 原生 LZ4-HC6 序列化器 + 无损 Plan / Block 去重（不启用 V2） |
 | `v2only` | 原生 LZ4-HC6 序列化器 + 仅启用 V2 协同协议 |
 | `off` | 旁路全部优化逻辑 |
 
-`netopt` 命令需要权限 `mdtx.netopt.admin`。模式切换即时生效；从 `full`/`v2only` 切走时，会向活跃 V2 客户端发送 `v2:off` 让其平滑回到原版同步。
+`netopt` 命令需要 `mdtx.netopt.admin` 权限。模式切换即时生效；从 `full` 或 `v2only` 切换至其他模式时，服务端会向活跃 V2 客户端发送 `v2:off`，使其平滑回退至原版同步。
 
 ---
 
@@ -71,10 +73,10 @@ netopt mode <full|lossless|v2only|off>
 | 服务端配置 | 客户端要求 | 出站带宽降幅 | UDP 包频（PPS）降幅 |
 | :--- | :--- | :---: | :---: |
 | 原版 MindustryX v160.8 | 零要求 | 基准（13.11 Mbps） | 基准 |
-| **本插件默认 `full`** | 零要求 | **-47% 左右** | **-73% 左右** |
-| **本插件 `full` + V2 客户端 Mod** | 可选安装轻量 Mod | **-85% ~ -88%** | **-88% 左右** |
+| **本插件默认 `full`** | 零要求 | **约 -47%** | **约 -73%** |
+| **本插件 `full` + V2 客户端 Mod** | 可选安装轻量 Mod | **-85% ~ -88%** | **约 -88%** |
 
-V2 帧严格 ≤ 1280 B（1-MTU 零 IP 分片），并带 `BIT_ABS_POS` 绝对坐标每 5 秒自愈与 FoW 迷雾闭环。
+V2 数据帧严格 ≤ 1280 B（1-MTU，零 IP 分片），并支持每 5 秒通过 `BIT_ABS_POS` 发送绝对坐标自愈以及战争迷雾（FoW）闭环。
 
 ---
 
@@ -94,19 +96,19 @@ V2 帧严格 ≤ 1280 B（1-MTU 零 IP 分片），并带 `BIT_ABS_POS` 绝对�
 ## 从源码构建
 
 ```bash
-# 1. 原生库（三平台交叉编译 + ASan/UBSan 自测）
+# 1. 构建原生库（三平台交叉编译 + ASan/UBSan 自测）
 bash native/build.sh
 
-# 2. 插件 JAR（需要一个 MindustryX 服务端 JAR 作为编译期 classpath）
+# 2. 构建插件 JAR（需提供 MindustryX 服务端 JAR 作为编译期 classpath）
 MINDUSTRY_JAR=/path/to/server-release.jar bash scripts/build_plugin.sh
-# 产物：dist/mdtx-netopt-<VERSION>.jar + .sha256
+# 产物：dist/mdtx-netopt-<VERSION>.jar 及 .sha256
 
-# 3. 源码包与发布（可选）
+# 3. 打包源码与发布（可选）
 bash scripts/build_source_bundle.sh
 bash scripts/release.sh --skip-build
 ```
 
-`VERSION` 文件是唯一版本来源；构建脚本会把它写入产物文件名。
+仓库根目录的 `VERSION` 文件为唯一版本号来源，构建脚本会自动将其写入产物文件名。
 
 ---
 
@@ -123,4 +125,4 @@ bash scripts/release.sh --skip-build
 
 ## 版本说明
 
-- **1.1.0**：仓库转为「热加载插件」形态，取代此前的「补丁版可执行服务端 JAR + 24 MB 源码包」流程；`v160.8` 及更早的 Release 仍可下载，但不再维护。
+- **1.1.0**：仓库转型为「热加载插件」形态，取代此前的「补丁版可执行服务端 JAR + 24 MB 源码包」发布模式；`v160.8` 及更早的 Release 仍可下载，但不再维护。
