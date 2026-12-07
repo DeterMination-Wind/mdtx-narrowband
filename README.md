@@ -8,7 +8,7 @@
 
 面向 **[MindustryX](https://github.com/TinyLake/MindustryX)** 服务端的**零核心补丁**热加载网络优化插件，基于 **[ScriptAgent4MindustryExt（SA4）](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fway-zer%2FScriptAgent4MindustryExt)** 运行，无需修改或重新编译服务端，支持热加载、在线切换模式、热卸载及反复 `sa reload`。
 
-> **生产验证**：本插件已在**虚空岛（Lost Land）**服务器实际部署使用。
+> **生产验证**：本插件已在 **虚空岛（Lost Land）** 服务器实际部署使用。
 
 ### 前置依赖与快速部署
 
