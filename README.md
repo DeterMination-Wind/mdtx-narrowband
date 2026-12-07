@@ -4,7 +4,6 @@
 
 ---
 
-&lt;a id=&quot;中文&quot;&gt;&lt;/a&gt;
 ## 中文
 
 面向 **[MindustryX](https://github.com/TinyLake/MindustryX)** 服务端的**零核心补丁**热加载网络优化插件，基于 **[ScriptAgent4MindustryExt（SA4）](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fway-zer%2FScriptAgent4MindustryExt)** 运行，无需修改或重新编译服务端，支持热加载、在线切换模式、热卸载及反复 `sa reload`。
@@ -62,7 +61,6 @@ MINDUSTRY_JAR=/path/to/server-release.jar bash scripts/build_plugin.sh
 
 ---
 
-&lt;a id=&quot;english&quot;&gt;&lt;/a&gt;
 ## English
 
 A **zero-core-patch**, hot-reloadable network optimization plugin for **[MindustryX](https://github.com/TinyLake/MindustryX)** headless servers, loaded via **[ScriptAgent4MindustryExt (SA4)](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fway-zer%2FScriptAgent4MindustryExt)**. No server source edits or recompilation required—supports live mode switching, clean unloading, and repeated `sa reload`.
